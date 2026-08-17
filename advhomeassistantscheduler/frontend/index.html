@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HA Scheduler (PatternFly)</title>
+    <style>
+      /* --- 1. DEFINE THE FONT FACES (Corrected Filenames) --- */
+      /* This tells the browser how to load your custom font files. */
+      
+      /* Regular */
+      @font-face {
+        font-family: 'Aptos';
+        /* Corrected from Aptos-Regular.ttf to Aptos.ttf */
+        src: url('/fonts/Aptos.ttf') format('truetype');
+        font-weight: 400; /* 400 is the standard "normal" weight */
+        font-style: normal;
+      }
+
+      /* Italic */
+      @font-face {
+        font-family: 'Aptos';
+        src: url('/fonts/Aptos-Italic.ttf') format('truetype');
+        font-weight: 400;
+        font-style: italic;
+      }
+
+      /* Semibold */
+      @font-face {
+        font-family: 'Aptos';
+        src: url('/fonts/Aptos-SemiBold.ttf') format('truetype');
+        font-weight: 600; /* 600 is the standard "semibold" weight */
+        font-style: normal;
+      }
+      
+      /* Bold */
+      @font-face {
+        font-family: 'Aptos';
+        src: url('/fonts/Aptos-Bold.ttf') format('truetype');
+        font-weight: 700; /* 700 is the standard "bold" weight */
+        font-style: normal;
+      }
+      
+      /* Bold Italic */
+      @font-face {
+        font-family: 'Aptos';
+        src: url('/fonts/Aptos-Bold-Italic.ttf') format('truetype');
+        font-weight: 700;
+        font-style: italic;
+      }
+
+
+      /* --- 2. APPLY THE FONT GLOBALLY --- */
+      #root {
+        font-family: 'Aptos', "RedHatDisplay", "Overpass", helvetica, arial, sans-serif;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+
+      body {
+        margin: 0;
+        background-color: var(--card-background-color, #f0f0f0);
+      }
+      
+      .schedule-card:hover {
+        transform: scale(1.03);
+        box-shadow: var(--pf-v5-global--BoxShadow--lg);
+        z-index: 10;
+        transition: all 0.2s ease-in-out;
+      }
+    </style>
+  </head>
+  <body>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

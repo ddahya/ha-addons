@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2020", // Compile to modern JavaScript syntax
+    "useDefineForClassFields": true, // Required by Vite for standard class fields
+    "lib": ["ES2020", "DOM", "DOM.Iterable"], // Standard libraries available
+    "module": "ESNext", // Use modern ES modules
+    "skipLibCheck": true, // Skip type checking of declaration files (*.d.ts) for faster builds
+
+    /* Bundler mode */
+    "moduleResolution": "bundler", // How modules get resolved (Vite/modern bundler standard)
+    "allowImportingTsExtensions": true, // Allow imports like import './style.css'
+    "resolveJsonModule": true, // Allow importing JSON files
+    "isolatedModules": true, // Ensure each file can be transpiled independently (required by Vite/Babel)
+    "noEmit": true, // Vite handles emission; tsc only performs type checking (used by `npm run build`)
+    "jsx": "react-jsx", // Use the modern JSX transform
+
+    /* Linting */
+    "strict": true, // Enable all strict type-checking options
+    "noUnusedLocals": true, // Report errors on unused local variables
+    "noUnusedParameters": true, // Report errors on unused parameters
+    "noFallthroughCasesInSwitch": true, // Report errors for fallthrough cases in switch statement
+
+    /* Path Aliases (Optional but common) */
+    // You can define aliases here if your project grows
+    // "paths": {
+    //   "@/*": ["./src/*"]
+    // }
+  },
+  "include": ["src"], // Which files/directories TypeScript should compile/check
+  "references": [{ "path": "./tsconfig.node.json" }] // Reference config for build tools/Node env
+}

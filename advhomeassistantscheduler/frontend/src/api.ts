@@ -1,0 +1,130 @@
+// /addons/scheduler_unified/frontend/src/api.ts
+import { Schedule, Entity, SunTimesData } from './types';
+
+const API_BASE = 'api';
+
+export async function fetchSchedules(): Promise<Schedule[]> {
+    const response = await fetch(`${API_BASE}/schedules`);
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function fetchEntities(domain?: string): Promise<Entity[]> {
+    const response = await fetch(`${API_BASE}/entities`);
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    const entities: Entity[] = await response.json();
+    if (domain) { return entities.filter((entity) => entity.entity_id.startsWith(domain + '.')); }
+    return entities;
+}
+
+export async function fetchEntityDetails(entityId: string): Promise<Entity | null> {
+    const allEntities = await fetchEntities();
+    const entity = allEntities.find(e => e.entity_id === entityId);
+    if (!entity) { return null; }
+    return entity;
+}
+
+export async function saveSchedule(scheduleData: Omit<Schedule, 'id' | 'enabled'>, id?: string): Promise<any> {
+    const method = id ? 'PUT' : 'POST';
+    const url = id ? `${API_BASE}/schedules/${id}` : `${API_BASE}/schedules`;
+    const response = await fetch(url, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(scheduleData),
+    });
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ message: 'Unknown error saving schedule' }));
+        throw new Error(errorData.message || `HTTP error! status: ${response.status}`);
+    }
+    return await response.json();
+}
+
+export async function saveScheduleOrder(orderedIds: string[]): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(orderedIds),
+    });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function deleteSchedule(id: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/${id}`, { method: 'DELETE' });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function toggleSchedule(id: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/${id}/toggle`, { method: 'POST' });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function toggleCategory(category: string, enabled: boolean): Promise<any> {
+    const response = await fetch(`${API_BASE}/categories/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ category, enabled }),
+    });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function fetchSunTimes(date: string): Promise<SunTimesData> {
+    const response = await fetch(`${API_BASE}/sun/${date}`);
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function runScheduleNow(id: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/${id}/run`, { method: 'POST' });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function runScheduleEndNow(id: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/${id}/run_end`, { method: 'POST' });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function fetchAvailableEvents(): Promise<string[]> {
+    const response = await fetch(`${API_BASE}/events/available`);
+    if (!response.ok) throw new Error("Failed to fetch available events");
+    return await response.json();
+}
+
+export async function listenToEvent(eventType: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/events/listen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event_type: eventType })
+    });
+    if (!response.ok) throw new Error("Failed to subscribe to event");
+    return await response.json();
+}
+
+export async function pollEvents(eventType: string, lastId?: string): Promise<any[]> {
+    let url = `${API_BASE}/events/poll/${eventType}`;
+    if (lastId) url += `?last_id=${lastId}`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Failed to poll events");
+    return await response.json();
+}
+
+export async function fetchSystemLogs(): Promise<any[]> {
+    const response = await fetch(`${API_BASE}/logs`);
+    if (!response.ok) throw new Error("Failed to fetch logs");
+    return await response.json();
+}
+
+export async function importSchedules(schedulesData: object, overwrite: boolean): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/import?overwrite=${overwrite}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(schedulesData),
+    });
+    if (!response.ok) throw new Error("Failed to import schedules");
+    return await response.json();
+}

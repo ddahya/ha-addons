@@ -1,0 +1,4 @@
+# repository.yaml
+name: "My Home Assistant Add-ons"
+url: "https://github.com/ddahya/ha-addons"
+maintainer: "Divyesh Dahya"

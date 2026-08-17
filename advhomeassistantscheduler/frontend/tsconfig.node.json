@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "composite": true, // Required for project references
+    "skipLibCheck": true,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowSyntheticDefaultImports": true // Allow default imports from commonjs modules
+  },
+  "include": ["vite.config.ts"] // Specify which Node.js config files to check
+}

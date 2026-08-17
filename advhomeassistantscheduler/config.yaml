@@ -1,0 +1,37 @@
+name: Advance Scheduler Addon
+version: "1.0.0"
+slug: advhomeassistantscheduler
+description: Advanced, reactive Home Assistant scheduler with multi-window triggers, auto-off timers, and edge-triggered automation engine.
+url: "https://github.com/<your-username>/ha-addons/tree/main/advhomeassistantscheduler"
+
+arch:
+  - armv7
+  - aarch64
+  - amd64
+init: false
+
+options:
+  schedule_file_path: "/share/adv-scheduler/schedules/"
+
+# --- API Access ---
+hassio_api: true
+homeassistant_api: true
+hassio_role: default
+
+# --- Networking & Storage ---
+ports:
+  "5000/tcp": 5000
+map:
+  - data:rw 
+  - share:rw
+
+# --- Ingress & UI ---
+ingress: true
+ingress_port: 5000
+panel_icon: mdi:calendar-clock
+panel_title: Adv Scheduler
+panel_admin: true # Optional
+
+# --- Configuration Options ---
+schema:
+  schedule_file_path: str? # Optional config for schedule file path
