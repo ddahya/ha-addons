@@ -31,8 +31,8 @@ const SearchableEntitySelect: React.FC<SearchableEntitySelectProps> = ({
 
     const filtered = useMemo(() => {
         let results = entities;
-        if (search) {
-            const searchLower = search.toLowerCase();
+        if (search.trim()) {
+            const searchLower = search.toLowerCase().trim();
             results = entities.filter(e => 
                 (e.attributes?.friendly_name?.toLowerCase() || '').includes(searchLower) ||
                 e.entity_id.toLowerCase().includes(searchLower)
@@ -98,7 +98,13 @@ const SearchableEntitySelect: React.FC<SearchableEntitySelectProps> = ({
                     value={search}
                     onChange={(_e, v) => setSearch(v)}
                     placeholder="Search name or entity_id..."
-                    onClick={(e) => e.stopPropagation()} 
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                        // Stop PatternFly keyboard navigation from intercepting spacebar and arrow navigation
+                        if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                            e.stopPropagation();
+                        }
+                    }}
                 />
             </div>
             <DropdownList style={{ maxHeight: '250px', overflowY: 'auto' }}>

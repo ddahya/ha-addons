@@ -5,22 +5,29 @@ import {
     ToolbarItem, Title, Alert, Bullseye, Spinner, SearchInput,
     Dropdown, MenuToggle, DropdownList, DropdownItem, ToolbarGroup,
     AlertGroup, AlertActionCloseButton, ToggleGroup, ToggleGroupItem,
-    Divider, Menu, MenuContent, MenuList, MenuItem
+    Divider
 } from '@patternfly/react-core';
 import PlusCircleIcon from '@patternfly/react-icons/dist/esm/icons/plus-circle-icon';
 import EllipsisVIcon from '@patternfly/react-icons/dist/esm/icons/ellipsis-v-icon';
-import { Schedule, SunTimesData, Entity } from './types';
+import TagIcon from '@patternfly/react-icons/dist/esm/icons/tag-icon';
+import CheckIcon from '@patternfly/react-icons/dist/esm/icons/check-icon';
+import EyeSlashIcon from '@patternfly/react-icons/dist/esm/icons/eye-slash-icon';
+import { Schedule, SunTimesData, Entity, HaServicesCatalog } from './types';
 import ScheduleList from './components/ScheduleList';
 import ScheduleModal from './components/ScheduleModal';
 import EventViewerModal from './components/EventViewerModal';
 import LogViewerModal from './components/LogViewerModal';
 import ImportModal from './components/ImportModal';
 import EntityExplorerModal from './components/EntityExplorerModal';
+import TagOverridesModal from './components/TagOverridesModal';
+import TraceViewerModal from './components/TraceViewerModal';
 import {
     fetchSchedules as apiFetchSchedules, saveSchedule as apiSaveSchedule, deleteSchedule as apiDeleteSchedule,
     toggleSchedule as apiToggleSchedule, fetchSunTimes as apiFetchSunTimes, fetchEntities as apiFetchEntities,
     runScheduleNow as apiRunScheduleNow, saveScheduleOrder as apiSaveScheduleOrder,
-    runScheduleEndNow as apiRunScheduleEndNow, toggleCategory as apiToggleCategory
+    runScheduleEndNow as apiRunScheduleEndNow, toggleCategory as apiToggleCategory,
+    runScheduleBranchNow as apiRunScheduleBranchNow, downloadSingleSchedule as apiDownloadSingleSchedule,
+    fetchHaServicesCatalog
 } from './api';
 import { useHaTheme } from './hooks/useHaTheme';
 
@@ -37,15 +44,22 @@ function App() {
     const [searchTerm, setSearchTerm] = useState('');
     const [isKebabOpen, setIsKebabOpen] = useState(false);
     const [allEntities, setAllEntities] = useState<Entity[]>([]);
+    const [haServicesCatalog, setHaServicesCatalog] = useState<HaServicesCatalog>({ domains: {}, notify_services: [] });
     const [isDuplicating, setIsDuplicating] = useState(false);
     const [alerts, setAlerts] = useState<AppAlert[]>([]);
     const [groupBy, setGroupBy] = useState<GroupByType>('none');
     
+    const [showDisabledSchedules, setShowDisabledSchedules] = useState<boolean>(() => {
+        return localStorage.getItem('adv_scheduler_show_disabled') === 'true';
+    });
+
     // Modal States
     const [isEventViewerOpen, setIsEventViewerOpen] = useState(false);
     const [isLogViewerOpen, setIsLogViewerOpen] = useState(false);
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
     const [isEntityExplorerOpen, setIsEntityExplorerOpen] = useState(false);
+    const [isTagOverridesModalOpen, setIsTagOverridesModalOpen] = useState(false);
+    const [traceSchedule, setTraceSchedule] = useState<Schedule | null>(null);
 
     const removeAlert = useCallback((key: number) => { setAlerts(prevAlerts => prevAlerts.filter(alert => alert.key !== key)); }, []);
     const addAlert = useCallback((title: string, variant: AppAlert['variant'], timeout = 5000) => {
@@ -59,8 +73,14 @@ function App() {
     const fetchSchedulesAndEntities = useCallback(async () => {
         setIsLoading(true); setError(null);
         try {
-            const [fetchedSchedules, fetchedEntities] = await Promise.all([apiFetchSchedules(), apiFetchEntities()]);
-            setSchedules(fetchedSchedules); setAllEntities(fetchedEntities);
+            const [fetchedSchedules, fetchedEntities, fetchedServices] = await Promise.all([
+                apiFetchSchedules(),
+                apiFetchEntities(),
+                fetchHaServicesCatalog()
+            ]);
+            setSchedules(fetchedSchedules);
+            setAllEntities(fetchedEntities);
+            setHaServicesCatalog(fetchedServices);
         } catch (err: any) { setError(err.message || "Failed to load initial data."); }
         finally { setIsLoading(false); }
     }, []);
@@ -75,7 +95,6 @@ function App() {
 
     useEffect(() => { fetchSchedulesAndEntities(); fetchSunTimesCallback(); }, [fetchSchedulesAndEntities, fetchSunTimesCallback]);
 
-    // Dynamically calculate unique categories across all current schedules
     const availableCategories = useMemo(() => {
         const set = new Set<string>();
         schedules.forEach(s => {
@@ -85,6 +104,19 @@ function App() {
         });
         return Array.from(set).sort();
     }, [schedules]);
+
+    const disabledHiddenCount = useMemo(() => {
+        if (showDisabledSchedules) return 0;
+        return schedules.filter(s => !s.enabled).length;
+    }, [schedules, showDisabledSchedules]);
+
+    const toggleShowDisabled = () => {
+        setShowDisabledSchedules(prev => {
+            const next = !prev;
+            localStorage.setItem('adv_scheduler_show_disabled', String(next));
+            return next;
+        });
+    };
 
     const handleAddScheduleClick = () => { setIsDuplicating(false); setScheduleToEdit(null); setIsModalOpen(true); };
     const handleEditSchedule = (schedule: Schedule) => { setIsDuplicating(false); setScheduleToEdit(schedule); setIsModalOpen(true); };
@@ -139,10 +171,47 @@ function App() {
         catch (err: any) { addAlert(err.message || "Failed to run end action.", 'danger'); }
     };
 
-    const handleReorder = (newSchedules: Schedule[]) => {
-        setSchedules(newSchedules);
-        const orderedIds = newSchedules.map(s => s.id);
-        apiSaveScheduleOrder(orderedIds).catch((err: any) => { addAlert(err.message || "Failed to save order.", 'danger'); fetchSchedulesAndEntities(); });
+    const handleRunScheduleBranch = async (id: string, branchId: string) => {
+        const schedule = schedules.find(s => s.id === id);
+        const branch = schedule?.choose_options?.find(b => b.id === branchId);
+        const branchName = branch?.name || branchId;
+        try {
+            await apiRunScheduleBranchNow(id, branchId);
+            addAlert(`Triggered '${schedule?.name}' - Branch: ${branchName}.`, 'success');
+        } catch (err: any) {
+            addAlert(err.message || `Failed to run branch '${branchName}'.`, 'danger');
+        }
+    };
+
+    const handleExportSingle = async (schedule: Schedule) => {
+        try {
+            await apiDownloadSingleSchedule(schedule.id, `${schedule.id}.json`);
+            addAlert(`Exported '${schedule.name}' JSON.`, 'success');
+        } catch (err: any) {
+            addAlert(err.message || "Failed to export schedule.", 'danger');
+        }
+    };
+
+    // Merges visible reordered schedules back into full list to prevent erasing disabled schedules
+    const handleReorder = (newSubset: Schedule[]) => {
+        setSchedules(prevMaster => {
+            const reorderedSubsetIds = new Set(newSubset.map(s => String(s.id)));
+            let subsetIdx = 0;
+            const updatedMaster = prevMaster.map(item => {
+                if (reorderedSubsetIds.has(String(item.id))) {
+                    return newSubset[subsetIdx++];
+                }
+                return item;
+            });
+
+            const orderedIds = updatedMaster.map(s => s.id);
+            apiSaveScheduleOrder(orderedIds).catch((err: any) => {
+                addAlert(err.message || "Failed to save order.", 'danger');
+                fetchSchedulesAndEntities();
+            });
+
+            return updatedMaster;
+        });
     };
 
     const handleExport = () => {
@@ -158,10 +227,18 @@ function App() {
 
     const processedSchedules = useMemo(() => {
         const filtered = schedules.filter(s => {
+            if (!showDisabledSchedules && !s.enabled) {
+                return false;
+            }
             const term = searchTerm.toLowerCase();
             if (!term) return true;
-            return (s.name.toLowerCase().includes(term) || s.entities?.toLowerCase().includes(term) || s.category?.toLowerCase().includes(term));
+            return (
+                s.name.toLowerCase().includes(term) ||
+                s.entities?.toLowerCase().includes(term) ||
+                s.category?.toLowerCase().includes(term)
+            );
         });
+
         if (groupBy === 'none') return filtered;
         if (groupBy === 'category') {
             return filtered.reduce((acc, schedule) => {
@@ -180,7 +257,7 @@ function App() {
             }, {} as Record<string, Schedule[]>);
         }
         return filtered;
-    }, [schedules, searchTerm, groupBy]);
+    }, [schedules, searchTerm, groupBy, showDisabledSchedules]);
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
@@ -200,52 +277,15 @@ function App() {
                             <ToolbarItem>
                                 <Dropdown isOpen={isKebabOpen} onSelect={() => setIsKebabOpen(false)} popperProps={{ position: 'right' }} toggle={toggleRef => ( <MenuToggle ref={toggleRef} onClick={() => setIsKebabOpen(!isKebabOpen)} variant="plain" aria-label="Global actions menu"><EllipsisVIcon /></MenuToggle> )} shouldFocusToggleOnSelect>
                                     <DropdownList>
+                                        <DropdownItem key="tag-overrides" icon={<TagIcon />} onClick={() => setIsTagOverridesModalOpen(true)}>
+                                            Tag & Vacation Overrides...
+                                        </DropdownItem>
                                         
-                                        {/* 🏖️ VACATION MODE (DISABLE BY TAG) FLYOUT SUB-MENU */}
-                                        {availableCategories.length > 0 && (
-                                            <DropdownItem
-                                                key="vacation-flyout"
-                                                flyoutMenu={
-                                                    <Menu>
-                                                        <MenuContent>
-                                                            <MenuList>
-                                                                {availableCategories.map(cat => (
-                                                                    <MenuItem key={`disable-${cat}`} onClick={() => handleMasterCategoryToggle(cat, false)}>
-                                                                        Disable All '{cat}'
-                                                                    </MenuItem>
-                                                                ))}
-                                                            </MenuList>
-                                                        </MenuContent>
-                                                    </Menu>
-                                                }
-                                            >
-                                                🏖️ Vacation Mode (Disable Tag)
-                                            </DropdownItem>
-                                        )}
+                                        <DropdownItem key="toggle-disabled" icon={showDisabledSchedules ? <CheckIcon /> : <EyeSlashIcon />} onClick={toggleShowDisabled}>
+                                            {showDisabledSchedules ? 'Hide Disabled Schedules' : `Show Disabled Schedules (${disabledHiddenCount} hidden)`}
+                                        </DropdownItem>
 
-                                        {/* ✅ ENABLE TAG GROUP FLYOUT SUB-MENU */}
-                                        {availableCategories.length > 0 && (
-                                            <DropdownItem
-                                                key="enable-flyout"
-                                                flyoutMenu={
-                                                    <Menu>
-                                                        <MenuContent>
-                                                            <MenuList>
-                                                                {availableCategories.map(cat => (
-                                                                    <MenuItem key={`enable-${cat}`} onClick={() => handleMasterCategoryToggle(cat, true)}>
-                                                                        Enable All '{cat}'
-                                                                    </MenuItem>
-                                                                ))}
-                                                            </MenuList>
-                                                        </MenuContent>
-                                                    </Menu>
-                                                }
-                                            >
-                                                ✅ Enable Tag Group
-                                            </DropdownItem>
-                                        )}
-
-                                        {availableCategories.length > 0 && <Divider />}
+                                        <Divider />
 
                                         <DropdownItem key="entity-explorer" onClick={() => setIsEntityExplorerOpen(true)}>
                                             🔍 HA Entity Explorer
@@ -265,16 +305,26 @@ function App() {
             <PageSection isFilled>
                 {isLoading ? ( <Bullseye><Spinner size="xl" /></Bullseye> ) : ( <>
                     {error && <Alert variant="danger" isInline title={error} actionClose={<Button variant="plain" onClick={() => setError(null)}>X</Button>} className="pf-v5-u-mb-md"/>}
+                    
+                    {!showDisabledSchedules && disabledHiddenCount > 0 && (
+                        <div style={{ marginBottom: '1rem', fontSize: '12px', color: 'var(--pf-v5-global--Color--200)' }}>
+                            Showing active schedules. <b>{disabledHiddenCount} disabled schedule{disabledHiddenCount !== 1 ? 's' : ''}</b> hidden (<Button variant="link" isInline onClick={toggleShowDisabled} style={{ fontSize: '12px' }}>click to show</Button>).
+                        </div>
+                    )}
+
                     <ScheduleList
                         schedules={processedSchedules}
                         allEntities={allEntities}
                         onReorder={handleReorder}
                         onRunNow={handleRunScheduleNow}
                         onRunEnd={handleRunScheduleEnd}
+                        onRunBranch={handleRunScheduleBranch}
+                        onExportSingle={handleExportSingle}
                         onEdit={handleEditSchedule}
                         onDelete={handleDeleteSchedule}
                         onToggle={handleToggleSchedule}
                         onDuplicate={handleDuplicateSchedule}
+                        onViewTraces={(sched) => setTraceSchedule(sched)}
                         sunTimes={sunTimes}
                     />
                     {schedules.length === 0 && !error && ( <Bullseye>No schedules created. Click "New Schedule" to start.</Bullseye>)}
@@ -284,8 +334,19 @@ function App() {
 
             <Button variant="primary" icon={<PlusCircleIcon />} style={{ position: 'fixed', bottom: '2rem', right: '2rem', borderRadius: '2rem', boxShadow: 'var(--pf-v5-global--BoxShadow--lg)', zIndex: 300 }} onClick={handleAddScheduleClick}>New Schedule</Button>
             
-            <ScheduleModal isOpen={isModalOpen} onClose={handleCloseModal} onSave={handleSaveSchedule} scheduleToEdit={scheduleToEdit} isDuplicating={isDuplicating} allEntities={allEntities} availableCategories={availableCategories} />
+            <ScheduleModal
+                isOpen={isModalOpen}
+                onClose={handleCloseModal}
+                onSave={handleSaveSchedule}
+                scheduleToEdit={scheduleToEdit}
+                isDuplicating={isDuplicating}
+                allEntities={allEntities}
+                availableCategories={availableCategories}
+                haServicesCatalog={haServicesCatalog}
+            />
             
+            <TraceViewerModal isOpen={!!traceSchedule} onClose={() => setTraceSchedule(null)} schedule={traceSchedule} />
+            <TagOverridesModal isOpen={isTagOverridesModalOpen} onClose={() => setIsTagOverridesModalOpen(false)} availableCategories={availableCategories} schedules={schedules} onToggleCategory={handleMasterCategoryToggle} />
             <EntityExplorerModal isOpen={isEntityExplorerOpen} onClose={() => setIsEntityExplorerOpen(false)} allEntities={allEntities} onRefresh={fetchSchedulesAndEntities} />
             <EventViewerModal isOpen={isEventViewerOpen} onClose={() => setIsEventViewerOpen(false)} />
             <LogViewerModal isOpen={isLogViewerOpen} onClose={() => setIsLogViewerOpen(false)} />

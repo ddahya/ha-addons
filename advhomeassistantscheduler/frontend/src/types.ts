@@ -2,11 +2,11 @@
 import React from 'react';
 import {
     LightbulbIcon, ToggleOnIcon, FanIcon, PlayIcon,
-    TemperatureHighIcon, LockIcon, DotCircleIcon, SatelliteDishIcon
+    TemperatureHighIcon, LockIcon, DotCircleIcon, SatelliteDishIcon,
+    CogsIcon, BellIcon
 } from '@patternfly/react-icons';
 import { IconProps } from '@patternfly/react-core';
 
-// Dedicated Smart Home Blinds / Cover Icon (slatted roller shutter)
 export const CoverIcon: React.ComponentType<IconProps> = (props) =>
     React.createElement('svg', {
         viewBox: '0 0 24 24',
@@ -27,13 +27,85 @@ export interface Entity {
   context: { id: string; parent_id: string | null; user_id: string | null; };
 }
 
+export interface HaServiceOption {
+    value: string;
+    label: string;
+    description?: string;
+}
+
+export interface HaServicesCatalog {
+    domains: Record<string, HaServiceOption[]>;
+    notify_services: HaServiceOption[];
+}
+
+export interface TraceStepItem {
+    timestamp: string;
+    elapsed_ms: number;
+    step: string;
+    status: 'pass' | 'fail' | 'info' | 'warn' | 'error';
+    detail: string;
+    data?: Record<string, any>;
+}
+
+export interface TraceRunItem {
+    id: string;
+    schedule_id: string;
+    schedule_name: string;
+    timestamp: string;
+    duration_ms: number;
+    trigger_type: string;
+    trigger_description: string;
+    which: 'start' | 'end';
+    status: 'success' | 'skipped' | 'deferred' | 'error' | 'running';
+    summary: string;
+    steps: TraceStepItem[];
+    variables?: Record<string, any>;
+}
+
+export type AiProviderType = 'ai_task' | 'llmvision' | 'google_genai' | 'custom';
+
+export interface AiVisionConfig {
+    enabled: boolean;
+    provider_type: AiProviderType;
+    image_entity?: string;
+    prompt: string;
+    pre_delay_sec?: number;
+    wait_for_fresh_image_sec?: number;
+    suppress_if_contains?: string;
+    ai_task_entity?: string;
+    task_name?: string;
+    llmvision_service?: string;
+    provider?: string;
+    model?: string;
+    max_tokens?: number;
+    target_width?: number;
+    generate_title?: boolean;
+    remember?: boolean;
+    expose_images?: boolean;
+    image_filename?: string;
+    custom_service?: string;
+    custom_payload?: string;
+    extra_payload_json?: string;
+}
+
+export interface NotificationConfig {
+    enabled: boolean;
+    service: string;
+    title: string;
+    message: string;
+    image_entity?: string;
+    click_url?: string;
+    custom_data_json?: string;
+}
+
 export interface DeviceTriggerItem {
     id: string;
     entity_id: string;
-    operator: '==' | '<' | '>';
+    operator: '==' | '!=' | '<' | '>';
     to_state: string;
     from_state?: string;
     entities?: string[];
+    duration_seconds?: number;
 }
 
 export interface ActionItem {
@@ -42,6 +114,11 @@ export interface ActionItem {
     service: string;
     entities: string[];
     delay?: number;
+    wait_template?: string;
+    wait_timeout?: number;
+    continue_on_timeout?: boolean;
+    return_response?: boolean;
+    response_variable?: string;
     position?: number | string;
     temperature?: number | string;
     preset_mode?: string;
@@ -56,11 +133,81 @@ export interface TimeRangeItem {
     end_time?: string;
     sun_event?: 'sunrise' | 'sunset' | '';
     sun_offset?: string;
+    solar_elevation?: number | string;
     end_time_trigger?: 'fixed' | 'sun' | '';
     end_sun_event?: 'sunrise' | 'sunset' | '';
     end_sun_offset?: string;
+    end_solar_elevation?: number | string;
     device_triggers?: DeviceTriggerItem[];
     device_trigger_logic?: 'or' | 'and';
+}
+
+export interface EntityGuardItem {
+    id: string;
+    target_entity: string;
+    guard_sensor: string;
+    operator: '==' | '!=' | '<' | '>';
+    allowed_state: string;
+    scope: 'start' | 'end' | 'both';
+}
+
+export interface CalendarRuleItem {
+    id: string;
+    entity_id: string;
+    target_state: 'on' | 'off';
+}
+
+export interface ConditionRuleItem {
+    id: string;
+    condition_type?: 'entity' | 'time_window';
+    entity_id?: string;
+    operator?: '==' | '!=' | '<' | '>';
+    to_state?: string;
+    duration_seconds?: number;
+    start_time?: string;
+    end_time?: string;
+}
+
+export interface ChooseOptionItem {
+    id: string;
+    name: string;
+    start_time: string;
+    sun_event?: 'sunrise' | 'sunset' | '';
+    sun_offset?: string;
+    solar_elevation?: number | string;
+    entities: string[];
+
+    // Action Overrides
+    service?: string;
+    end_service?: string;
+
+    // Conditions
+    condition_rules?: ConditionRuleItem[];
+    condition_logic?: 'or' | 'and';
+    condition_template?: string;
+
+    // Workday Rules
+    enable_condition_workday?: boolean;
+    workday_rule_workdays?: boolean;
+    workday_rule_weekends?: boolean;
+    workday_rule_holidays?: boolean;
+    workday_sensor?: string;
+
+    // Calendar Restrictions
+    calendar_rules?: CalendarRuleItem[];
+    calendar_logic?: 'or' | 'and';
+
+    // Otherwise Fallback
+    enable_otherwise?: boolean;
+    otherwise_time?: string;
+
+    // Per-option End Action
+    enable_end_time?: boolean;
+    end_time?: string;
+    end_time_trigger?: 'fixed' | 'sun' | '';
+    end_sun_event?: 'sunrise' | 'sunset' | '';
+    end_sun_offset?: string;
+    end_solar_elevation?: number | string;
 }
 
 export interface Schedule {
@@ -68,22 +215,41 @@ export interface Schedule {
     name: string;
     category?: string;
     cooldown_seconds?: number;
+    silent_log?: boolean;
     
+    // State Verification & Retry on missed commands
+    enable_retry?: boolean;
+    retry_attempts?: number;
+    retry_delay?: number;
+
+    enable_workday_rules?: boolean;
     workday_rule_workdays?: boolean;
     workday_rule_weekends?: boolean;
     workday_rule_holidays?: boolean;
     workday_sensor?: string;
     calendar_entity?: string;
+    calendar_rules?: CalendarRuleItem[];
+    calendar_logic?: 'or' | 'and';
+
+    use_choose_mode?: boolean;
+    choose_options?: ChooseOptionItem[];
     
     boot_catchup_enabled?: boolean;
     solar_elevation?: number;
+    end_solar_elevation?: number;
 
     trigger_time_active?: boolean;
     trigger_sun_active?: boolean;
     trigger_device_active?: boolean;
     trigger_custom_active?: boolean;
+    trigger_interval_active?: boolean;
+    interval_seconds?: number;
 
     time_ranges?: TimeRangeItem[];
+    entity_guards?: EntityGuardItem[];
+
+    ai_config?: AiVisionConfig;
+    notification_config?: NotificationConfig;
 
     event_type?: string;
     event_data_filter?: string;
@@ -98,11 +264,16 @@ export interface Schedule {
     end_time?: string;
     entities: string;
     service: string;
+    end_service?: string;
     additional_actions?: ActionItem[];
     swing_mode?: string;
 
     days: string;
+    
+    // Conditions
     condition?: string;
+    condition_rules?: ConditionRuleItem[];
+    condition_logic?: 'or' | 'and';
     condition_type?: 'simple' | 'template';
     condition_mode?: 'state' | 'time_range';
     enable_condition_time?: boolean;
@@ -126,6 +297,8 @@ export interface Schedule {
     end_sun_event?: 'sunrise' | 'sunset' | '';
     end_sun_offset?: string;
     next_trigger_utc?: string | null;
+    last_trace_status?: 'success' | 'skipped' | 'deferred' | 'error' | null;
+    last_trace_time?: string | null;
     enable_date_range?: boolean;
     start_date?: string;
     end_date?: string;
@@ -140,19 +313,33 @@ export interface ScheduleFormData {
     name: string;
     category: string;
     cooldown_seconds: number | string;
+    silent_log: boolean;
     
+    // State Verification & Retry on missed commands
+    enable_retry: boolean;
+    retry_attempts: number | string;
+    retry_delay: number | string;
+
+    enable_workday_rules?: boolean;
     workday_rule_workdays: boolean;
     workday_rule_weekends: boolean;
     workday_rule_holidays: boolean;
     workday_sensor: string;
     calendar_entity: string;
+    calendar_rules: CalendarRuleItem[];
+    calendar_logic: 'or' | 'and';
+
+    use_choose_mode: boolean;
+    choose_options: ChooseOptionItem[];
     
     boot_catchup_enabled: boolean;
     solar_elevation: number | string;
+    end_solar_elevation: number | string;
 
     domain: string;
     entities: string[];
     service: string;
+    end_service?: string;
     additional_actions: ActionItem[];
     swing_mode?: string;
 
@@ -160,8 +347,15 @@ export interface ScheduleFormData {
     trigger_sun_active: boolean;
     trigger_device_active: boolean;
     trigger_custom_active: boolean;
+    trigger_interval_active: boolean;
+    interval_seconds: number | string;
 
     time_ranges: TimeRangeItem[];
+    entity_guards: EntityGuardItem[];
+    enable_entity_guards: boolean;
+
+    ai_config: AiVisionConfig;
+    notification_config: NotificationConfig;
 
     event_type: string;
     event_data_filter: string;
@@ -185,7 +379,10 @@ export interface ScheduleFormData {
     end_sun_offset_hours: number | string;
     end_sun_offset_minutes: number | string;
     days: string[];
+
     condition?: string;
+    condition_rules: ConditionRuleItem[];
+    condition_logic: 'or' | 'and';
     condition_type: 'simple' | 'template';
     condition_mode: 'state' | 'time_range';
     enable_condition_time: boolean;
@@ -212,11 +409,23 @@ export interface ScheduleFormData {
     event_builder_from_state?: string;
 }
 
-export interface EntityOption { id: string; name: string; }
-export interface DomainServiceInfo { label: string; services: { value: string; label: string }[]; }
-export interface DomainDisplayInfo { icon: React.ComponentType<IconProps>; color: string; }
+export interface EntityOption {
+    id: string;
+    name: string;
+}
 
-export const DOMAIN_DISPLAY_CONFIG: { [key: string]: DomainDisplayInfo } = {
+export interface DomainServiceInfo {
+    label: string;
+    allowAllEntities?: boolean;
+    services: { value: string; label: string }[];
+}
+
+export interface DomainDisplayInfo {
+    icon: React.ComponentType<IconProps>;
+    color: string;
+}
+
+export const DOMAIN_DISPLAY_CONFIG: Record<string, DomainDisplayInfo> = {
     light: { icon: LightbulbIcon, color: 'var(--pf-v5-global--palette--gold-400)' },
     cover: { icon: CoverIcon, color: 'var(--pf-v5-global--palette--blue-400)' },
     switch: { icon: ToggleOnIcon, color: 'var(--pf-v5-global--palette--cyan-300)' },
@@ -226,28 +435,48 @@ export const DOMAIN_DISPLAY_CONFIG: { [key: string]: DomainDisplayInfo } = {
     lock: { icon: LockIcon, color: 'var(--pf-v5-global--palette--blue-500)' },
     button: { icon: DotCircleIcon, color: 'var(--pf-v5-global--palette--black-600)' },
     remote: { icon: SatelliteDishIcon, color: 'var(--pf-v5-global--palette--purple-300)' },
+    notify: { icon: BellIcon, color: 'var(--pf-v5-global--palette--gold-300)' },
+    system: { icon: CogsIcon, color: 'var(--pf-v5-global--palette--cyan-400)' },
     default: { icon: ToggleOnIcon, color: 'var(--pf-v5-global--palette--black-500)' }
 };
 
-export const DOMAIN_SERVICES: { [key: string]: DomainServiceInfo } = {
-    light: { label: 'Light', services: [ { value: 'light.turn_on', label: 'Turn On' }, { value: 'light.turn_off', label: 'Turn Off' }] },
-    switch: { label: 'Switch', services: [ { value: 'switch.turn_on', label: 'Turn On' }, { value: 'switch.turn_off', label: 'Turn Off' }] },
+export const DOMAIN_SERVICES: Record<string, DomainServiceInfo> = {
+    light: { label: 'Light', services: [ { value: 'light.turn_on', label: 'Turn On' }, { value: 'light.turn_off', label: 'Turn Off' }, { value: 'light.toggle', label: 'Toggle' }] },
+    switch: { label: 'Switch', services: [ { value: 'switch.turn_on', label: 'Turn On' }, { value: 'switch.turn_off', label: 'Turn Off' }, { value: 'switch.toggle', label: 'Toggle' }] },
     cover: { label: 'Cover', services: [ { value: 'cover.open_cover', label: 'Open' }, { value: 'cover.close_cover', label: 'Close' }, { value: 'cover.stop_cover', label: 'Stop' }, { value: 'cover.set_cover_position', label: 'Set Position' }] },
     fan: { label: 'Fan', services: [ { value: 'fan.turn_on', label: 'Turn On' }, { value: 'fan.turn_off', label: 'Turn Off' }] },
     lock: { label: 'Lock', services: [ { value: 'lock.lock', label: 'Lock' }, { value: 'lock.unlock', label: 'Unlock' }] },
-    button: { label: 'Button', services: [ { value: 'button.press', label: 'Press' }] },
+    button: { label: 'Button', services: [ { value: 'button.press', label: 'Press' }, { value: 'input_button.press', label: 'Press Input Button' }] },
     remote: { label: 'Remote', services: [ { value: 'remote.turn_on', label: 'Turn On' }, { value: 'remote.turn_off', label: 'Turn Off' }, { value: 'remote.send_command', label: 'Send Command' }] },
     media_player: { label: 'Media Player', services: [ { value: 'media_player.media_play', label: 'Play' }, { value: 'media_player.media_pause', label: 'Pause' }, { value: 'media_player.media_stop', label: 'Stop' }, { value: 'media_player.turn_on', label: 'Turn On' }, { value: 'media_player.turn_off', label: 'Turn Off' }] },
     climate: { 
         label: 'Climate', 
         services: [ 
+            { value: 'climate.turn_on', label: 'Turn On' }, 
+            { value: 'climate.turn_off', label: 'Turn Off' },
             { value: 'climate.set_temperature', label: 'Set Temperature' }, 
             { value: 'climate.set_hvac_mode', label: 'Set Mode (Heat/Cool)' }, 
             { value: 'climate.set_preset_mode', label: 'Set Preset Mode' }, 
-            { value: 'climate.set_swing_mode', label: 'Set Swing Mode' },
-            { value: 'climate.turn_on', label: 'Turn On' }, 
-            { value: 'climate.turn_off', label: 'Turn Off' }
+            { value: 'climate.set_swing_mode', label: 'Set Swing Mode' }
         ] 
+    },
+    system: {
+        label: '⚙️ System / Any HA Service',
+        allowAllEntities: true,
+        services: [
+            { value: 'homeassistant.update_entity', label: 'Update Entity / Poll Data (homeassistant.update_entity)' },
+            { value: 'zwave_js.refresh_value', label: 'Z-Wave JS: Refresh Value (zwave_js.refresh_value)' },
+            { value: 'zwave_js.ping', label: 'Z-Wave JS: Ping Node (zwave_js.ping)' },
+            { value: 'homeassistant.turn_on', label: 'Generic Turn On (homeassistant.turn_on)' },
+            { value: 'homeassistant.turn_off', label: 'Generic Turn Off (homeassistant.turn_off)' },
+            { value: 'homeassistant.toggle', label: 'Generic Toggle (homeassistant.toggle)' },
+            { value: 'homeassistant.reload_config_entry', label: 'Reload Config Entry (homeassistant.reload_config_entry)' },
+            { value: 'script.turn_on', label: 'Run Script (script.turn_on)' },
+            { value: 'scene.turn_on', label: 'Activate Scene (scene.turn_on)' },
+            { value: 'automation.trigger', label: 'Trigger Automation (automation.trigger)' },
+            { value: 'camera.snapshot', label: 'Camera Snapshot (camera.snapshot)' },
+            { value: 'notify.notify', label: 'Send Notification Only (notify.notify)' }
+        ]
     }
 };
 
@@ -257,4 +486,4 @@ export const ALL_DAYS = [
     { key: 'sun', label: 'Sun' },
 ];
 
-export interface SunTimesData { sunrise_utc: string | null; sunset_utc: string | null; }
+export interface SunTimesData { sunrise_utc: string | null; sunset_utc: string | null; elevation?: number | null; }

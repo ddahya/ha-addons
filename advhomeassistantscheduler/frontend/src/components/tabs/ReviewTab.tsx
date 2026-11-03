@@ -1,18 +1,17 @@
-// src/components/tabs/ReviewTab.tsx
+// scheduler_unified/frontend/src/components/tabs/ReviewTab.tsx
 import React, { ChangeEvent, FormEvent, useMemo, useState, useEffect } from 'react';
 import {
-    Form, FormGroup, TextInput, TextArea, NumberInput, Grid, GridItem,
+    Form, FormGroup, TextArea, NumberInput, Grid, GridItem,
     DescriptionList, DescriptionListGroup, DescriptionListTerm, DescriptionListDescription,
     Button, Flex, FlexItem, Divider, Title, Label,
-    FormHelperText, HelperText, HelperTextItem, Text,
-    TimePicker, Checkbox, Radio
+    FormHelperText, HelperText, HelperTextItem, Text, Checkbox
 } from '@patternfly/react-core';
-import { ScheduleFormData, DomainServiceInfo, DOMAIN_SERVICES, Entity } from '../../types';
+import { ClockIcon, RedoIcon } from '@patternfly/react-icons';
+import { ScheduleFormData, DOMAIN_SERVICES, Entity, HaServicesCatalog } from '../../types';
 import { formatTime, formatDays } from '../../utils/time';
-import SearchableEntitySelect from '../SearchableEntitySelect';
 
 const formatNumberInputValue = (value: string | number | undefined | null): number | "" => {
-    if (value === undefined || value === null || value === '') { return ""; }
+    if (value === undefined || value === null || value === '') return "";
     const num = Number(value);
     return isNaN(num) ? "" : num;
 };
@@ -25,17 +24,26 @@ const ATTRIBUTE_BLOCKLIST = [
 interface ReviewTabProps {
     formData: ScheduleFormData;
     handleChange: (value: any, event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement> | FormEvent<HTMLInputElement>) => void;
-    handleSelectChange: (value: string | string[], name: string) => void;
-    handleCheckboxChange: (checked: boolean, event: FormEvent<HTMLInputElement>) => void;
+    handleSelectChange: (value: any, name: string) => void;
+    handleCheckboxChange?: (checked: boolean, event: FormEvent<HTMLInputElement>) => void;
     onPrevious?: () => void;
     isSaving: boolean;
     entityAttributes: Record<string, any> | null;
     onAttributeClick: (key: string) => void;
     allEntities: Entity[];
+    haServicesCatalog: HaServicesCatalog;
 }
 
 const ReviewTab: React.FC<ReviewTabProps> = ({
-    formData, handleChange, handleSelectChange, handleCheckboxChange, onPrevious, isSaving, entityAttributes, onAttributeClick, allEntities
+    formData,
+    handleChange,
+    handleSelectChange,
+    onPrevious,
+    isSaving,
+    entityAttributes,
+    onAttributeClick,
+    allEntities,
+    haServicesCatalog
 }) => {
     const [jsonError, setJsonError] = useState<string | null>(null);
 
@@ -53,27 +61,10 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
         return Object.keys(entityAttributes).filter(key => !ATTRIBUTE_BLOCKLIST.includes(key)).sort();
     }, [entityAttributes]);
 
-    const triggerSummaryText = useMemo(() => {
-        const parts = [];
-        if (formData.trigger_time_active) parts.push(formatTime(formData.start_time));
-        if (formData.trigger_sun_active) {
-            const eventName = (formData.sun_event || 'sunset').charAt(0).toUpperCase() + (formData.sun_event || 'sunset').slice(1);
-            parts.push(eventName);
-        }
-        if (formData.trigger_device_active) {
-            const cnt = formData.device_triggers?.length || 0;
-            parts.push(`${cnt} Device Event${cnt !== 1 ? 's' : ''}`);
-        }
-        if (formData.trigger_custom_active) {
-            parts.push(`HA Event (${formData.event_type})`);
-        }
-        return parts.join(' AND ') || 'None';
-    }, [formData]);
-
     const displayDays = useMemo(() => formatDays(formData.days), [formData.days]);
     
     const entityNames = useMemo(() => { 
-        if (!formData.entities || formData.entities.length === 0) return 'N/A'; 
+        if (!formData.entities || formData.entities.length === 0) return 'Service-level / None'; 
         return formData.entities.map(id => { 
             const entity = allEntities.find((e: any) => e.entity_id === id); 
             return entity?.attributes?.friendly_name || id; 
@@ -81,40 +72,24 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
     }, [formData.entities, allEntities]);
 
     const serviceName = useMemo(() => { 
-        const domainInfo: DomainServiceInfo | undefined = DOMAIN_SERVICES[formData.domain]; 
-        const serviceInfo = domainInfo?.services.find((s: { value: string; label: string }) => s.value === formData.service); 
+        const domainInfo = haServicesCatalog?.domains?.[formData.domain] || DOMAIN_SERVICES[formData.domain]?.services || []; 
+        const serviceInfo = domainInfo.find((s: any) => s.value === formData.service); 
         return serviceInfo?.label || formData.service || 'N/A'; 
-    }, [formData.domain, formData.service]);
+    }, [haServicesCatalog, formData.domain, formData.service]);
 
-    const displayCondition = useMemo(() => {
-        if (formData.condition_type === 'simple') {
-            const parts = [];
-            if (formData.enable_condition_time && formData.condition_time_start && formData.condition_time_end) {
-                parts.push(`Between ${formatTime(formData.condition_time_start)} and ${formatTime(formData.condition_time_end)}`);
-            }
-            if (formData.enable_condition_state && formData.condition_entity && formData.condition_state) {
-                const friendlyName = allEntities.find(e => e.entity_id === formData.condition_entity)?.attributes?.friendly_name || formData.condition_entity;
-                parts.push(`${friendlyName} is '${formData.condition_state}'`);
-            }
-            return parts.length > 0 ? parts.join(' AND ') : null;
-        }
-        return formData.condition;
-    }, [formData.condition_type, formData.enable_condition_time, formData.condition_time_start, formData.condition_time_end, formData.enable_condition_state, formData.condition_entity, formData.condition_state, formData.condition, allEntities]);
-
-    const insertTemplateSnippet = (snippet: string) => {
-        const newCond = (formData.condition || '') + snippet;
-        handleChange(newCond, { currentTarget: { name: 'condition' } } as any);
-    };
+    const isOvernightStandard = useMemo(() => {
+        if (!formData.start_time || !formData.end_time || !formData.enable_end_time) return false;
+        return formData.end_time <= formData.start_time;
+    }, [formData.start_time, formData.end_time, formData.enable_end_time]);
 
     return (
          <div className="pf-v5-u-p-lg">
             <Grid hasGutter>
                 <GridItem span={12}>
-                      <Title headingLevel="h2" size="xl" className="pf-v5-u-mb-md">Review Schedule</Title>
+                      <Title headingLevel="h2" size="xl" className="pf-v5-u-mb-md">Schedule Summary Review</Title>
                       <DescriptionList isCompact columnModifier={{ default: '2Col' }}>
                          <DescriptionListGroup><DescriptionListTerm>Name</DescriptionListTerm><DescriptionListDescription>{formData.name || '(Not Set)'}</DescriptionListDescription></DescriptionListGroup>
                          
-                         {/* DYNAMIC CATEGORY DISPLAY (NO PHANTOM 'GENERAL') */}
                          <DescriptionListGroup>
                              <DescriptionListTerm>Category / Tag</DescriptionListTerm>
                              <DescriptionListDescription>
@@ -126,138 +101,227 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                              </DescriptionListDescription>
                          </DescriptionListGroup>
 
-                         <DescriptionListGroup><DescriptionListTerm>Entities</DescriptionListTerm><DescriptionListDescription>{entityNames}</DescriptionListDescription></DescriptionListGroup>
-                         <DescriptionListGroup><DescriptionListTerm>Action</DescriptionListTerm><DescriptionListDescription>{serviceName}</DescriptionListDescription></DescriptionListGroup>
-                         <DescriptionListGroup><DescriptionListTerm>Active Triggers</DescriptionListTerm><DescriptionListDescription><Label color="green">{triggerSummaryText}</Label></DescriptionListDescription></DescriptionListGroup>
-                         
-                         {formData.calendar_entity && (
-                             <DescriptionListGroup><DescriptionListTerm>Calendar Restriction</DescriptionListTerm><DescriptionListDescription><Label color="blue">{formData.calendar_entity}</Label></DescriptionListDescription></DescriptionListGroup>
-                         )}
+                         <DescriptionListGroup><DescriptionListTerm>Master Action</DescriptionListTerm><DescriptionListDescription>{serviceName}</DescriptionListDescription></DescriptionListGroup>
+                         <DescriptionListGroup><DescriptionListTerm>Master Target Entities</DescriptionListTerm><DescriptionListDescription>{entityNames}</DescriptionListDescription></DescriptionListGroup>
 
-                         {(formData.trigger_time_active || formData.trigger_sun_active) && (
+                         {formData.use_choose_mode ? (
                              <DescriptionListGroup>
-                                 <DescriptionListTerm>Repeat Days</DescriptionListTerm>
+                                 <DescriptionListTerm>Choose Mode Branches</DescriptionListTerm>
                                  <DescriptionListDescription>
-                                     <Flex spaceItems={{ default: 'spaceItemsXs' }} display={{ default: 'inlineFlex'}} flexWrap={{ default: 'wrap' }}>
-                                         {displayDays.map(day => (<FlexItem key={day}><Label color="blue">{day}</Label></FlexItem>))}
-                                     </Flex>
+                                     <ul style={{ paddingLeft: '1rem', margin: 0 }}>
+                                         {(formData.choose_options || []).map((opt) => {
+                                             const isOvernight = opt.enable_end_time && opt.end_time && opt.start_time && opt.end_time <= opt.start_time;
+                                             return (
+                                                 <li key={opt.id} style={{ marginBottom: '6px' }}>
+                                                     <b>{opt.name}:</b> {opt.service ? `[Action: ${opt.service}] ` : ''}
+                                                     {opt.sun_event ? `Sun ${opt.sun_event}` : opt.start_time}
+                                                     {opt.enable_end_time ? ` → Close ${opt.end_time || opt.end_sun_event}` : ''}
+                                                     {opt.end_service ? ` [Close Action: ${opt.end_service}]` : ''}
+                                                     {isOvernight ? ' (Overnight +1d)' : ''}
+                                                     {opt.condition_rules && opt.condition_rules.length > 0 && ` (${opt.condition_rules.length} condition rule(s))`}
+                                                     {opt.condition_template && ` [Custom Template]`}
+                                                 </li>
+                                             );
+                                         })}
+                                     </ul>
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
+                         ) : (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Triggers & Start Time</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     {formData.trigger_sun_active ? (formData.sun_event ? `Sun ${formData.sun_event}` : 'Sun Event') : formatTime(formData.start_time)}
+                                     {formData.enable_end_time && (
+                                         <span> &rarr; End {formatTime(formData.end_time)} {isOvernightStandard && <Label isCompact color="blue" icon={<ClockIcon />}>Overnight</Label>}</span>
+                                     )}
+                                     {formData.end_service && <span> [End Action: {formData.end_service}]</span>}
                                  </DescriptionListDescription>
                              </DescriptionListGroup>
                          )}
 
-                         {Number(formData.auto_off_delay || 0) > 0 && (
-                             <DescriptionListGroup><DescriptionListTerm>Auto-off Timer</DescriptionListTerm><DescriptionListDescription><Label color="orange">{formData.auto_off_delay} sec delay</Label></DescriptionListDescription></DescriptionListGroup>
+                         <DescriptionListGroup>
+                             <DescriptionListTerm>Repeat Days</DescriptionListTerm>
+                             <DescriptionListDescription>
+                                 <Flex spaceItems={{ default: 'spaceItemsXs' }} display={{ default: 'inlineFlex'}} flexWrap={{ default: 'wrap' }}>
+                                     {displayDays.map(day => (<FlexItem key={day}><Label color="blue">{day}</Label></FlexItem>))}
+                                 </Flex>
+                             </DescriptionListDescription>
+                         </DescriptionListGroup>
+
+                         <DescriptionListGroup>
+                             <DescriptionListTerm>Boot Catch-Up</DescriptionListTerm>
+                             <DescriptionListDescription>
+                                 <Label color={formData.boot_catchup_enabled !== false ? "green" : "grey"}>
+                                     {formData.boot_catchup_enabled !== false ? "🔄 Enabled" : "Disabled"}
+                                 </Label>
+                             </DescriptionListDescription>
+                         </DescriptionListGroup>
+
+                         {formData.enable_retry && (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>State Verification & Retry</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     <Label color="gold" icon={<RedoIcon />}>
+                                         {formData.retry_attempts || 1}x Retry after {formData.retry_delay || 30}s
+                                     </Label>
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
                          )}
 
-                         {displayCondition && (<DescriptionListGroup><DescriptionListTerm>Condition</DescriptionListTerm><DescriptionListDescription>{displayCondition}</DescriptionListDescription></DescriptionListGroup>)}
+                         {formData.ai_config?.enabled && (
+                             <DescriptionListGroup><DescriptionListTerm>AI Vision Analysis</DescriptionListTerm><DescriptionListDescription><Label color="blue">🤖 Enabled ({formData.ai_config.provider_type})</Label></DescriptionListDescription></DescriptionListGroup>
+                         )}
+
+                         {formData.notification_config?.enabled && (
+                             <DescriptionListGroup><DescriptionListTerm>Mobile Notification</DescriptionListTerm><DescriptionListDescription><Label color="gold">📱 {formData.notification_config.service}</Label></DescriptionListDescription></DescriptionListGroup>
+                         )}
+
+                         {formData.entity_guards && formData.entity_guards.length > 0 && (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Safety Guards / Interlocks</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'wrap' }}>
+                                         {formData.entity_guards.map(g => (
+                                             <FlexItem key={g.id}>
+                                                 <Label color="gold">🛡️ {g.target_entity.split('.')[1]} &rarr; {g.guard_sensor.split('.')[1] || g.guard_sensor} ({g.allowed_state})</Label>
+                                             </FlexItem>
+                                         ))}
+                                     </Flex>
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
+                         )}
                     </DescriptionList>
                 </GridItem>
 
                 <GridItem span={12}><Divider className="pf-v5-u-my-lg"/></GridItem>
 
-                 <GridItem span={12}>
-                     <Title headingLevel="h2" size="xl" className="pf-v5-u-mb-md">Optional Restrictions & Conditions</Title>
+                {/* --- OPERATIONAL TUNING & ADVANCED OPTIONS --- */}
+                <GridItem span={12}>
+                     <Title headingLevel="h2" size="xl" className="pf-v5-u-mb-md">Operational Options & Payload</Title>
                      <Form>
                         <Grid hasGutter md={6}>
-
-                            <GridItem span={12}>
-                                <FormGroup label="Condition Style" fieldId="cond-style-toggle">
-                                    <Flex spaceItems={{ default: 'spaceItemsSm' }}>
-                                        <FlexItem><Radio id="style-simple" name="cond_style_radio" label="Visual Conditions (No Code)" isChecked={formData.condition_type === 'simple'} onChange={() => handleChange('simple', { currentTarget: { name: 'condition_type' } } as any)} /></FlexItem>
-                                        <FlexItem><Radio id="style-template" name="cond_style_radio" label="Advanced Jinja2 Template" isChecked={formData.condition_type === 'template'} onChange={() => handleChange('template', { currentTarget: { name: 'condition_type' } } as any)} /></FlexItem>
-                                    </Flex>
+                            <GridItem span={12} lg={6}>
+                                <FormGroup label="Cooldown Throttle (Seconds between runs)" fieldId="cooldown-input">
+                                    <NumberInput
+                                        id="cooldown-input"
+                                        value={formatNumberInputValue(formData.cooldown_seconds ?? 0)}
+                                        min={0}
+                                        max={3600}
+                                        onMinus={() => handleNumberInputStep(Math.max(0, Number(formData.cooldown_seconds || 0) - 5), 'cooldown_seconds')}
+                                        onChange={handleNumberInputChange}
+                                        onPlus={() => handleNumberInputStep(Number(formData.cooldown_seconds || 0) + 5, 'cooldown_seconds')}
+                                        inputName="cooldown_seconds"
+                                        widthChars={5}
+                                    />
                                 </FormGroup>
                             </GridItem>
 
-                            {/* --- VISUAL CONDITIONS --- */}
-                            {formData.condition_type === 'simple' ? (
+                            <GridItem span={12} lg={6}>
+                                <FormGroup label="Random Delay Window (Minutes)" fieldId="random-window-input">
+                                    <NumberInput
+                                        id="random-window-input"
+                                        value={formatNumberInputValue(formData.random_window)}
+                                        min={0}
+                                        max={1440}
+                                        onMinus={() => handleNumberInputStep(Math.max(0, Number(formData.random_window || 0) - 1), 'random_window')}
+                                        onChange={handleNumberInputChange}
+                                        onPlus={() => handleNumberInputStep(Math.min(1440, Number(formData.random_window || 0) + 1), 'random_window')}
+                                        inputName="random_window"
+                                        widthChars={5}
+                                    />
+                                </FormGroup>
+                            </GridItem>
+
+                            {/* --- VERIFICATION & RETRY ON MISSED COMMANDS --- */}
+                            <GridItem span={12}>
+                                <Checkbox
+                                    id="enable-retry-toggle"
+                                    label="🔁 Enable Verification & Retry on missed commands"
+                                    isChecked={formData.enable_retry}
+                                    onChange={(_e, checked) => handleSelectChange(checked, 'enable_retry')}
+                                    description="After sending commands, the scheduler pauses to allow physical travel, then inspects live entity states. If an RFLink or wireless command was missed, it automatically resends the command strictly to the unreached entities."
+                                />
+                            </GridItem>
+
+                            {formData.enable_retry && (
                                 <>
-                                    <GridItem span={12}>
-                                        <Checkbox 
-                                            id="enable-cond-time" 
-                                            name="enable_condition_time" 
-                                            label="🌙 Restrict execution to a specific Time Window" 
-                                            isChecked={formData.enable_condition_time} 
-                                            onChange={(e, checked) => handleCheckboxChange(checked, e)} 
-                                        />
+                                    <GridItem span={12} lg={6}>
+                                        <FormGroup label="Verification Delay (Seconds to wait before inspecting state)" fieldId="retry-delay-input">
+                                            <NumberInput
+                                                id="retry-delay-input"
+                                                value={formatNumberInputValue(formData.retry_delay ?? 30)}
+                                                min={5}
+                                                max={120}
+                                                onMinus={() => handleNumberInputStep(Math.max(5, Number(formData.retry_delay || 30) - 5), 'retry_delay')}
+                                                onChange={handleNumberInputChange}
+                                                onPlus={() => handleNumberInputStep(Math.min(120, Number(formData.retry_delay || 30) + 5), 'retry_delay')}
+                                                inputName="retry_delay"
+                                                widthChars={4}
+                                            />
+                                            <FormHelperText>
+                                                <HelperText><HelperTextItem>Give covers enough time to travel to their destination before checking state (default: 30s).</HelperTextItem></HelperText>
+                                            </FormHelperText>
+                                        </FormGroup>
                                     </GridItem>
 
-                                    {formData.enable_condition_time && (
-                                        <>
-                                            <GridItem span={12} lg={6}>
-                                                <FormGroup label="Start Time" fieldId="cond-time-start">
-                                                    <TimePicker id="cond-time-start" time={formData.condition_time_start || '23:00'} onChange={(_e, val) => handleSelectChange(val ? val.substring(0,5) : '23:00', 'condition_time_start')} is24Hour />
-                                                </FormGroup>
-                                            </GridItem>
-                                            <GridItem span={12} lg={6}>
-                                                <FormGroup label="End Time" fieldId="cond-time-end">
-                                                    <TimePicker id="cond-time-end" time={formData.condition_time_end || '03:00'} onChange={(_e, val) => handleSelectChange(val ? val.substring(0,5) : '03:00', 'condition_time_end')} is24Hour />
-                                                </FormGroup>
-                                            </GridItem>
-                                        </>
-                                    )}
-
-                                    <GridItem span={12}><Divider className="pf-v5-u-my-xs"/></GridItem>
-
-                                    <GridItem span={12}>
-                                        <Checkbox 
-                                            id="enable-cond-state" 
-                                            name="enable_condition_state" 
-                                            label="📺 Restrict execution based on a Device / Entity state" 
-                                            isChecked={formData.enable_condition_state} 
-                                            onChange={(e, checked) => handleCheckboxChange(checked, e)} 
-                                        />
+                                    <GridItem span={12} lg={6}>
+                                        <FormGroup label="Max Retry Attempts" fieldId="retry-attempts-input">
+                                            <NumberInput
+                                                id="retry-attempts-input"
+                                                value={formatNumberInputValue(formData.retry_attempts ?? 1)}
+                                                min={1}
+                                                max={3}
+                                                onMinus={() => handleNumberInputStep(Math.max(1, Number(formData.retry_attempts || 1) - 1), 'retry_attempts')}
+                                                onChange={handleNumberInputChange}
+                                                onPlus={() => handleNumberInputStep(Math.min(3, Number(formData.retry_attempts || 1) + 1), 'retry_attempts')}
+                                                inputName="retry_attempts"
+                                                widthChars={3}
+                                            />
+                                            <FormHelperText>
+                                                <HelperText><HelperTextItem>Number of times to re-check and resend to unreached devices (1 to 3 attempts).</HelperTextItem></HelperText>
+                                            </FormHelperText>
+                                        </FormGroup>
                                     </GridItem>
-
-                                    {formData.enable_condition_state && (
-                                        <>
-                                            <GridItem span={12} lg={8}>
-                                                <FormGroup label="If Entity..." fieldId="cond-entity">
-                                                    <SearchableEntitySelect 
-                                                        value={formData.condition_entity || ''}
-                                                        onChange={(val: string) => handleSelectChange(val, 'condition_entity')}
-                                                        entities={allEntities}
-                                                    />
-                                                </FormGroup>
-                                            </GridItem>
-                                            <GridItem span={12} lg={4}>
-                                                <FormGroup label="...is in State" fieldId="cond-state">
-                                                    <TextInput id="cond-state" name="condition_state" value={formData.condition_state || ''} onChange={(_e, val) => handleChange(val, _e as any)} placeholder="e.g., playing, on, home" />
-                                                </FormGroup>
-                                            </GridItem>
-                                        </>
-                                    )}
                                 </>
-                            ) : (
-                                <GridItem span={12}>
-                                    <FormGroup label="Condition (Jinja2 Template)" fieldId="condition-input">
-                                        <TextInput type="text" id="condition-input" name="condition" value={formData.condition || ''} onChange={(_event, value) => handleChange(value, _event as ChangeEvent<HTMLInputElement>)} placeholder="e.g., {{ is_state('sun.sun', 'below_horizon') }}" />
-                                        
-                                        <Flex spaceItems={{ default: 'spaceItemsXs' }} className="pf-v5-u-mt-xs">
-                                            <FlexItem><Text component="small"><b>Syntax Snippets:</b></Text></FlexItem>
-                                            <FlexItem><Button variant="link" isInline onClick={() => insertTemplateSnippet("{{ is_state('entity_id', 'on') }}")}>is_state()</Button></FlexItem>
-                                            <FlexItem><Button variant="link" isInline onClick={() => insertTemplateSnippet("{{ states('sensor.temp') | float > 20 }}")}>Numeric Check</Button></FlexItem>
-                                        </Flex>
-                                    </FormGroup>
-                                </GridItem>
                             )}
 
-                             <GridItem span={12} lg={6}>
-                                 <FormGroup label="Random Delay Window (Minutes)" fieldId="random-window-input">
-                                    <NumberInput id="random-window-input" value={formatNumberInputValue(formData.random_window)} min={0} max={1440} onMinus={() => handleNumberInputStep(Math.max(0, Number(formData.random_window || 0) - 1), 'random_window')} onChange={handleNumberInputChange} onPlus={() => handleNumberInputStep(Math.min(1440, Number(formData.random_window || 0) + 1), 'random_window')} inputName="random_window" widthChars={5} />
-                                </FormGroup>
+                            <GridItem span={12}>
+                                <Checkbox
+                                    id="boot-catchup-toggle"
+                                    label="🔄 Boot Catch-Up (Enforce schedule state if Home Assistant restarts inside an active window)"
+                                    isChecked={formData.boot_catchup_enabled !== false}
+                                    onChange={(_e, checked) => handleSelectChange(checked, 'boot_catchup_enabled')}
+                                    description="If enabled and Home Assistant reboots during an active daytime/heating window, the scheduler checks your devices and automatically triggers the start action if they are not already in the target state."
+                                />
                             </GridItem>
-                             
-                             <GridItem span={12}>
-                                <FormGroup label="Custom Actions (Advanced - JSON)" fieldId="actions-input">
-                                     <TextArea id="actions-input" name="actions" value={formData.actions || ''} validated={jsonError ? 'error' : 'default'} onChange={(_event, value) => handleChange(value, _event as ChangeEvent<HTMLTextAreaElement>)} rows={3} placeholder='e.g., {"brightness_pct": 80}' />
+
+                            <GridItem span={12}>
+                                <Checkbox
+                                    id="silent-log-toggle"
+                                    label="🤫 Silent Logging (Do not flood traces with routine scheduled executions)"
+                                    isChecked={formData.silent_log}
+                                    onChange={(_e, checked) => handleSelectChange(checked, 'silent_log')}
+                                />
+                            </GridItem>
+
+                            <GridItem span={12}>
+                                <FormGroup label="Custom Actions Payload (JSON - Merged with Service Call)" fieldId="actions-input">
+                                     <TextArea
+                                        id="actions-input"
+                                        name="actions"
+                                        value={formData.actions || ''}
+                                        validated={jsonError ? 'error' : 'default'}
+                                        onChange={(_event, value) => handleChange(value, _event as ChangeEvent<HTMLTextAreaElement>)}
+                                        rows={3}
+                                        placeholder='e.g. {"brightness_pct": 80, "transition": 3}'
+                                     />
                                      <FormHelperText>
-                                         <HelperText>{jsonError ? (<HelperTextItem variant="error">{jsonError}</HelperTextItem>) : (<HelperTextItem>Optional valid JSON object merged directly with service call.</HelperTextItem>)}</HelperText>
+                                         <HelperText>{jsonError ? (<HelperTextItem variant="error">{jsonError}</HelperTextItem>) : (<HelperTextItem>Optional JSON dictionary sent directly to Home Assistant when the service is called.</HelperTextItem>)}</HelperText>
                                      </FormHelperText>
                                 </FormGroup>
                                 {suggestedAttributes.length > 0 && (
                                     <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'wrap' }} className="pf-v5-u-mt-sm">
-                                        <FlexItem><Text component="small"><b>Attribute Suggestions:</b></Text></FlexItem>
+                                        <FlexItem><Text component="small" style={{ fontWeight: 'bold' }}>Entity Attribute Suggestions:</Text></FlexItem>
                                         {suggestedAttributes.map(key => (
                                             <FlexItem key={key}><Button variant="link" isInline onClick={() => onAttributeClick(key)}>{key}</Button></FlexItem>
                                         ))}
@@ -267,7 +331,14 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                         </Grid>
                     </Form>
                  </GridItem>
-                 <GridItem span={12} className="pf-v5-u-mt-xl"> <Flex justifyContent={{ default: 'justifyContentSpaceBetween'}}> <FlexItem> {onPrevious && <Button variant="secondary" onClick={onPrevious} isDisabled={isSaving}>Previous: Trigger</Button>} </FlexItem> </Flex> </GridItem>
+                 
+                 <GridItem span={12} className="pf-v5-u-mt-xl">
+                    <Flex justifyContent={{ default: 'justifyContentSpaceBetween'}}>
+                        <FlexItem>
+                            {onPrevious && <Button variant="secondary" onClick={onPrevious} isDisabled={isSaving}>Previous: Triggers & Conditions</Button>}
+                        </FlexItem>
+                    </Flex>
+                 </GridItem>
             </Grid>
         </div>
     );

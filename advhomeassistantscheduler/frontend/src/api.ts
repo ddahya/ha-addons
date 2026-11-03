@@ -1,5 +1,5 @@
 // /addons/scheduler_unified/frontend/src/api.ts
-import { Schedule, Entity, SunTimesData } from './types';
+import { Schedule, Entity, SunTimesData, HaServicesCatalog, TraceRunItem } from './types';
 
 const API_BASE = 'api';
 
@@ -13,7 +13,9 @@ export async function fetchEntities(domain?: string): Promise<Entity[]> {
     const response = await fetch(`${API_BASE}/entities`);
     if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
     const entities: Entity[] = await response.json();
-    if (domain) { return entities.filter((entity) => entity.entity_id.startsWith(domain + '.')); }
+    if (domain && domain !== 'system' && domain !== 'all') {
+        return entities.filter((entity) => entity.entity_id.startsWith(domain + '.'));
+    }
     return entities;
 }
 
@@ -22,6 +24,26 @@ export async function fetchEntityDetails(entityId: string): Promise<Entity | nul
     const entity = allEntities.find(e => e.entity_id === entityId);
     if (!entity) { return null; }
     return entity;
+}
+
+export async function fetchHaServicesCatalog(): Promise<HaServicesCatalog> {
+    const response = await fetch(`${API_BASE}/ha_services`);
+    if (!response.ok) {
+        return { domains: {}, notify_services: [] };
+    }
+    return await response.json();
+}
+
+export async function fetchScheduleTraces(scheduleId: string): Promise<TraceRunItem[]> {
+    const response = await fetch(`${API_BASE}/schedules/${scheduleId}/traces`);
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function clearScheduleTraces(scheduleId: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/${scheduleId}/traces`, { method: 'DELETE' });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
 }
 
 export async function saveSchedule(scheduleData: Omit<Schedule, 'id' | 'enabled'>, id?: string): Promise<any> {
@@ -87,6 +109,26 @@ export async function runScheduleEndNow(id: string): Promise<any> {
     const response = await fetch(`${API_BASE}/schedules/${id}/run_end`, { method: 'POST' });
     if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
     return await response.json();
+}
+
+export async function runScheduleBranchNow(id: string, branchId: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/${id}/run_branch/${branchId}`, { method: 'POST' });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function downloadSingleSchedule(id: string, filename?: string): Promise<void> {
+    const response = await fetch(`${API_BASE}/schedules/${id}/export`);
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || `${id}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
 }
 
 export async function fetchAvailableEvents(): Promise<string[]> {

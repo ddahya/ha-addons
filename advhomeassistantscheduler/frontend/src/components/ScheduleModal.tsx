@@ -1,12 +1,12 @@
 // scheduler_unified/frontend/src/components/ScheduleModal.tsx
-import React, { useState, useEffect, useCallback, ChangeEvent, FormEvent } from 'react';
+import React, { useState, useEffect, useMemo, ChangeEvent, FormEvent } from 'react';
 import { Modal, ModalVariant, Button, Tabs, Tab, TabTitleText, Alert, Flex, FlexItem, Tooltip } from '@patternfly/react-core';
 import { ExpandIcon, CompressIcon } from '@patternfly/react-icons';
-import { Schedule, ScheduleFormData, Entity, ActionItem, DeviceTriggerItem, TimeRangeItem } from '../types';
+import { Schedule, ScheduleFormData, Entity, HaServicesCatalog, DeviceTriggerItem } from '../types';
 import EntityTab from './tabs/EntityTab';
 import TimeTab from './tabs/TimeTab';
 import ReviewTab from './tabs/ReviewTab';
-import { fetchEntities as apiFetchEntities, fetchEntityDetails as apiFetchEntityDetails } from '../api';
+import { fetchEntityDetails as apiFetchEntityDetails } from '../api';
 
 interface ScheduleModalProps {
     isOpen: boolean;
@@ -16,34 +16,70 @@ interface ScheduleModalProps {
     isDuplicating: boolean;
     allEntities: Entity[];
     availableCategories: string[];
+    haServicesCatalog: HaServicesCatalog;
 }
 
 const DEFAULT_FORM_DATA: ScheduleFormData = {
     name: '',
     category: '',
     cooldown_seconds: 0,
+    silent_log: false,
+
+    // State Verification & Retry Defaults
+    enable_retry: false,
+    retry_attempts: 1,
+    retry_delay: 30,
+
+    enable_workday_rules: false,
     workday_rule_workdays: true,
     workday_rule_weekends: true,
     workday_rule_holidays: true,
     workday_sensor: 'binary_sensor.workday',
     calendar_entity: '',
+    calendar_rules: [],
+    calendar_logic: 'or',
+    use_choose_mode: false,
+    choose_options: [],
+
     boot_catchup_enabled: true,
     solar_elevation: '',
+    end_solar_elevation: '',
     time_ranges: [],
+    entity_guards: [],
+    enable_entity_guards: false,
+
+    ai_config: {
+        enabled: false,
+        provider_type: 'ai_task',
+        image_entity: '',
+        prompt: 'Describe any people, animals, or vehicles in this image. Be concise.',
+        pre_delay_sec: 2,
+        wait_for_fresh_image_sec: 3,
+        suppress_if_contains: 'False Alarm'
+    },
+    notification_config: {
+        enabled: false,
+        service: 'notify.notify',
+        title: '{{ schedule_name }} Triggered',
+        message: '{{ ai_response }} at {{ timestamp }}'
+    },
 
     domain: 'light',
     entities: [],
     service: '',
+    end_service: '',
     additional_actions: [],
     swing_mode: '',
     trigger_time_active: true,
     trigger_sun_active: false,
     trigger_device_active: false,
     trigger_custom_active: false,
+    trigger_interval_active: false,
+    interval_seconds: 30,
     event_type: '',
     event_data_filter: '',
     device_triggers: [
-        { id: '1', entity_id: '', operator: '==', to_state: 'on', from_state: '', entities: [] }
+        { id: '1', entity_id: '', operator: '==', to_state: 'on', from_state: '', duration_seconds: 0, entities: [] }
     ],
     device_trigger_logic: 'or',
     auto_off_delay: 0,
@@ -63,7 +99,11 @@ const DEFAULT_FORM_DATA: ScheduleFormData = {
     end_sun_offset_hours: 0,
     end_sun_offset_minutes: 0,
     days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+
+    // Conditions
     condition: '',
+    condition_rules: [],
+    condition_logic: 'and',
     condition_type: 'simple',
     condition_mode: 'state',
     enable_condition_time: false,
@@ -94,16 +134,24 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
     scheduleToEdit,
     isDuplicating,
     allEntities,
-    availableCategories
+    availableCategories,
+    haServicesCatalog
 }) => {
     const [activeTabKey, setActiveTabKey] = useState<string | number>(0);
     const [formData, setFormData] = useState<ScheduleFormData>(DEFAULT_FORM_DATA);
     const [isSaving, setIsSaving] = useState(false);
     const [saveError, setSaveError] = useState<string | null>(null);
-    const [isLoadingEntities, setIsLoadingEntities] = useState(false);
     const [entityAttributes, setEntityAttributes] = useState<Record<string, any> | null>(null);
     const [formErrors, setFormErrors] = useState<Record<string, string>>({});
     const [isMaximized, setIsMaximized] = useState(false);
+
+    const detectedWorkdaySensor = useMemo(() => {
+        const found = (allEntities || []).find(e =>
+            e.entity_id === 'binary_sensor.workday' ||
+            (e.entity_id.startsWith('binary_sensor.') && e.entity_id.includes('workday'))
+        );
+        return found ? found.entity_id : 'binary_sensor.workday';
+    }, [allEntities]);
 
     useEffect(() => {
         if (isOpen) {
@@ -134,49 +182,105 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
                     endSunOffsetMinutes = em;
                 }
 
-                const determinedConditionType = scheduleToEdit.condition_type 
-                    ? scheduleToEdit.condition_type 
-                    : (scheduleToEdit.condition ? 'template' : 'simple');
-
-                let initialTriggers: DeviceTriggerItem[] = scheduleToEdit.device_triggers && scheduleToEdit.device_triggers.length > 0
-                    ? scheduleToEdit.device_triggers
+                // Normalizes trigger items with guaranteed unique IDs
+                const initialTriggers: DeviceTriggerItem[] = scheduleToEdit.device_triggers && scheduleToEdit.device_triggers.length > 0
+                    ? scheduleToEdit.device_triggers.map((t, tIdx) => ({
+                        ...t,
+                        id: t.id || `dev_trig_${tIdx}_${Date.now()}`
+                      }))
                     : [{ 
                         id: '1', 
                         entity_id: scheduleToEdit.event_builder_entity || '', 
                         operator: '==', 
                         to_state: scheduleToEdit.event_builder_to_state || 'on', 
                         from_state: scheduleToEdit.event_builder_from_state || '',
+                        duration_seconds: 0,
                         entities: []
                       }];
 
-                const timeActive = !!(scheduleToEdit.trigger_time_active ?? (scheduleToEdit.trigger_type === 'time' && !scheduleToEdit.sun_event));
-                const sunActive = !!(scheduleToEdit.trigger_sun_active ?? (scheduleToEdit.trigger_type === 'time' && !!scheduleToEdit.sun_event));
-                const devActive = !!(scheduleToEdit.trigger_device_active ?? (scheduleToEdit.trigger_type === 'event' && (!scheduleToEdit.event_type || scheduleToEdit.event_type === 'state_changed')));
-                const custActive = !!(scheduleToEdit.trigger_custom_active ?? (scheduleToEdit.trigger_type === 'event' && scheduleToEdit.event_type && scheduleToEdit.event_type !== 'state_changed'));
+                const hasExplicitWorkdayConfig = scheduleToEdit.enable_workday_rules !== undefined
+                    ? !!scheduleToEdit.enable_workday_rules
+                    : Boolean(scheduleToEdit.workday_rule_workdays === false || scheduleToEdit.workday_rule_weekends === false || scheduleToEdit.workday_rule_holidays === false);
+
+                // Normalizes Choose Mode branches so all condition and calendar rules have unique IDs
+                const cleanChooseOptions = (scheduleToEdit.choose_options || []).map((opt, optIdx) => ({
+                    ...opt,
+                    id: opt.id || `opt_${optIdx}_${Date.now()}`,
+                    condition_rules: (opt.condition_rules || []).map((cr, crIdx) => ({
+                        ...cr,
+                        id: cr.id || `crule_${optIdx}_${crIdx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
+                    })),
+                    calendar_rules: (opt.calendar_rules || []).map((cal, calIdx) => ({
+                        ...cal,
+                        id: cal.id || `cal_${optIdx}_${calIdx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
+                    }))
+                }));
+
+                const cleanConditionRules = (scheduleToEdit.condition_rules || []).map((cr, crIdx) => ({
+                    ...cr,
+                    id: cr.id || `crule_std_${crIdx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
+                }));
+
+                const cleanCalendarRules = (scheduleToEdit.calendar_rules || []).map((cal, calIdx) => ({
+                    ...cal,
+                    id: cal.id || `cal_std_${calIdx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
+                }));
+
+                const cleanEntityGuards = (scheduleToEdit.entity_guards || []).map((g, gIdx) => ({
+                    ...g,
+                    id: g.id || `guard_${gIdx}_${Date.now()}`
+                }));
+
+                const cleanAdditionalActions = (scheduleToEdit.additional_actions || []).map((act, actIdx) => ({
+                    ...act,
+                    id: act.id || `act_${actIdx}_${Date.now()}`
+                }));
 
                 setFormData({
                     name: scheduleToEdit.name || '',
                     category: scheduleToEdit.category || '',
                     cooldown_seconds: scheduleToEdit.cooldown_seconds ?? 0,
+                    silent_log: !!scheduleToEdit.silent_log,
+
+                    // Hydrate State Verification & Retry
+                    enable_retry: !!scheduleToEdit.enable_retry,
+                    retry_attempts: scheduleToEdit.retry_attempts ?? 1,
+                    retry_delay: scheduleToEdit.retry_delay ?? 30,
+
+                    enable_workday_rules: hasExplicitWorkdayConfig,
                     workday_rule_workdays: scheduleToEdit.workday_rule_workdays !== false,
                     workday_rule_weekends: scheduleToEdit.workday_rule_weekends !== false,
                     workday_rule_holidays: scheduleToEdit.workday_rule_holidays !== false,
-                    workday_sensor: scheduleToEdit.workday_sensor || 'binary_sensor.workday',
+                    workday_sensor: scheduleToEdit.workday_sensor || detectedWorkdaySensor,
                     calendar_entity: scheduleToEdit.calendar_entity || '',
+                    calendar_rules: cleanCalendarRules,
+                    calendar_logic: scheduleToEdit.calendar_logic || 'or',
+                    use_choose_mode: !!scheduleToEdit.use_choose_mode,
+                    choose_options: cleanChooseOptions,
+
                     boot_catchup_enabled: scheduleToEdit.boot_catchup_enabled !== false,
                     solar_elevation: scheduleToEdit.solar_elevation ?? '',
+                    end_solar_elevation: scheduleToEdit.end_solar_elevation ?? '',
                     time_ranges: scheduleToEdit.time_ranges || [],
+                    entity_guards: cleanEntityGuards,
+                    enable_entity_guards: Boolean(cleanEntityGuards.length > 0),
+
+                    ai_config: scheduleToEdit.ai_config || DEFAULT_FORM_DATA.ai_config,
+                    notification_config: scheduleToEdit.notification_config || DEFAULT_FORM_DATA.notification_config,
 
                     domain: scheduleToEdit.domain || scheduleToEdit.service?.split('.')[0] || 'light',
                     entities: scheduleToEdit.entities ? scheduleToEdit.entities.split(',').map(e => e.trim()).filter(e => e) : [],
                     service: scheduleToEdit.service || '',
-                    additional_actions: scheduleToEdit.additional_actions || [],
+                    end_service: scheduleToEdit.end_service || '',
+                    additional_actions: cleanAdditionalActions,
                     swing_mode: scheduleToEdit.swing_mode || '',
                     
-                    trigger_time_active: timeActive,
-                    trigger_sun_active: sunActive,
-                    trigger_device_active: devActive,
-                    trigger_custom_active: custActive,
+                    trigger_time_active: !!(scheduleToEdit.trigger_time_active ?? true),
+                    trigger_sun_active: !!scheduleToEdit.trigger_sun_active,
+                    trigger_device_active: !!scheduleToEdit.trigger_device_active,
+                    trigger_custom_active: !!scheduleToEdit.trigger_custom_active,
+                    trigger_interval_active: !!scheduleToEdit.trigger_interval_active,
+                    interval_seconds: scheduleToEdit.interval_seconds ?? 30,
                     trigger_type: scheduleToEdit.trigger_type || 'time',
                     event_type: scheduleToEdit.event_type || '',
                     event_data_filter: scheduleToEdit.event_data_filter || '',
@@ -202,7 +306,9 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
                     days: scheduleToEdit.days ? scheduleToEdit.days.split(',').map(d => d.trim()) : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
                     
                     condition: scheduleToEdit.condition || '',
-                    condition_type: determinedConditionType,
+                    condition_rules: cleanConditionRules,
+                    condition_logic: scheduleToEdit.condition_logic || 'and',
+                    condition_type: scheduleToEdit.condition_type || 'simple',
                     condition_mode: scheduleToEdit.condition_mode || 'state',
                     enable_condition_time: !!scheduleToEdit.enable_condition_time,
                     enable_condition_state: !!scheduleToEdit.enable_condition_state,
@@ -226,14 +332,17 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
                     event_builder_from_state: ''
                 });
             } else {
-                setFormData(DEFAULT_FORM_DATA);
+                setFormData({
+                    ...DEFAULT_FORM_DATA,
+                    workday_sensor: detectedWorkdaySensor
+                });
             }
             setActiveTabKey(0);
             setSaveError(null);
             setEntityAttributes(null);
             setFormErrors({});
         }
-    }, [isOpen, scheduleToEdit]);
+    }, [isOpen, scheduleToEdit, detectedWorkdaySensor]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -241,11 +350,16 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
         const errors: Record<string, string> = {};
         if (!formData.name.trim()) errors.name = 'Schedule name is required.';
         if (!formData.domain) errors.domain = 'A domain must be selected.';
-        if (formData.entities.length === 0) errors.entities = 'At least one entity must be selected.';
         if (!formData.service) errors.service = 'A service must be selected.';
 
-        if (!formData.trigger_time_active && !formData.trigger_sun_active && !formData.trigger_device_active && !formData.trigger_custom_active) {
-             errors.triggers = 'At least one trigger must be enabled.';
+        if (!formData.use_choose_mode) {
+            if (!formData.trigger_time_active && !formData.trigger_sun_active && !formData.trigger_device_active && !formData.trigger_custom_active && !formData.trigger_interval_active) {
+                 errors.triggers = 'At least one trigger must be enabled.';
+            }
+        } else {
+            if (!formData.choose_options || formData.choose_options.length === 0) {
+                errors.triggers = 'At least one Choose Option must be created.';
+            }
         }
 
         if (formData.days.length === 0) errors.days = 'At least one day must be selected.';
@@ -271,65 +385,11 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
         }
     }, [isOpen, formData.entities]);
 
-    const fetchDomainEntities = useCallback(async (domain: string) => {
-        if (!domain) return;
-        setIsLoadingEntities(true);
-        try {
-            const entities = await apiFetchEntities(domain);
-            entities.sort((a, b) => (a.attributes?.friendly_name || a.entity_id).localeCompare(b.attributes?.friendly_name || b.entity_id));
-            setFormData((prev) => ({ ...prev, _entities: entities }));
-        } catch (error) {
-            setSaveError(`Failed to load entities for ${domain}.`);
-            setFormData((prev) => ({ ...prev, _entities: [], entities: [] }));
-        } finally {
-            setIsLoadingEntities(false);
-        }
-    }, []);
-
-    useEffect(() => {
-        if (isOpen && formData.domain) {
-            fetchDomainEntities(formData.domain);
-        }
-    }, [isOpen, formData.domain, fetchDomainEntities]);
-
-    const fetchPresetModes = useCallback(async (entityIds: string[], currentService: string, currentDomain: string) => {
-        const firstEntityId = entityIds.length > 0 ? entityIds[0] : null;
-        const targetService = `${currentDomain}.set_preset_mode`;
-        if (!firstEntityId || currentService !== targetService) {
-            setFormData((prev) => ({ ...prev, _preset_modes: [], preset_mode: '' }));
-            return;
-        }
-        try {
-            const entityDetails = await apiFetchEntityDetails(firstEntityId);
-            const modes = entityDetails?.attributes?.preset_modes || [];
-            setFormData((prev) => ({
-                ...prev,
-                _preset_modes: modes,
-                preset_mode: modes.length > 0 ? (prev.preset_mode && modes.includes(prev.preset_mode) ? prev.preset_mode : modes[0]) : ''
-            }));
-        } catch (error) {
-            setSaveError(`Failed to load preset modes for ${firstEntityId}.`);
-            setFormData((prev) => ({ ...prev, _preset_modes: [], preset_mode: '' }));
-        }
-    }, []);
-
-    useEffect(() => {
-        if (isOpen) {
-            fetchPresetModes(formData.entities, formData.service, formData.domain);
-        }
-    }, [isOpen, formData.entities, formData.service, formData.domain, fetchPresetModes]);
-
-    const handleTabClick = (_event: React.MouseEvent<HTMLElement, MouseEvent> | React.KeyboardEvent | MouseEvent, tabIndex: string | number) => {
-        setActiveTabKey(tabIndex);
-    };
+    const handleTabClick = (_event: any, tabIndex: string | number) => setActiveTabKey(tabIndex);
 
     const isTabValid = (tabIndex: number): boolean => {
-        if (tabIndex === 1) {
-            return !formErrors.name && !formErrors.entities && !formErrors.service;
-        }
-        if (tabIndex === 2) {
-            return Object.keys(formErrors).length === 0;
-        }
+        if (tabIndex === 1) return !formErrors.name && !formErrors.service;
+        if (tabIndex === 2) return Object.keys(formErrors).length === 0;
         return true;
     };
 
@@ -341,9 +401,9 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
 
     const handlePrevious = () => setActiveTabKey(prev => (typeof prev === 'number' ? Math.max(prev - 1, 0) : 0));
 
-    const handleChange = (value: string | number | boolean, event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement> | FormEvent<HTMLInputElement>) => {
+    const handleChange = (value: any, event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement> | FormEvent<HTMLInputElement>) => {
         const target = event.currentTarget || (event as ChangeEvent).target;
-        const name = target.name as keyof ScheduleFormData;
+        const name = target?.name as keyof ScheduleFormData;
         if (!name) return;
         
         setFormData(prev => {
@@ -351,24 +411,29 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
             if (name === 'domain') {
                 newState.entities = [];
                 newState.service = '';
+                newState.end_service = '';
                 newState._entities = [];
                 newState.position = 0;
                 newState.temperature = '';
                 newState.preset_mode = '';
                 newState._preset_modes = [];
+                newState.entity_guards = [];
+                newState.enable_entity_guards = false;
             }
             return newState;
         });
     };
 
-    const handleSelectChange = (value: string | string[] | DeviceTriggerItem[] | ActionItem[] | TimeRangeItem[], name: string) => {
+    const handleSelectChange = (value: any, name: string) => {
         const fieldName = name as keyof ScheduleFormData;
         setFormData(prev => ({ ...prev, [fieldName]: value }));
     };
     
     const handleCheckboxChange = (checked: boolean, event: FormEvent<HTMLInputElement>) => {
-        const { name } = event.currentTarget;
-        setFormData(prev => ({ ...prev, [name]: checked }));
+        const name = event.currentTarget?.name;
+        if (name) {
+            setFormData(prev => ({ ...prev, [name]: checked }));
+        }
     };
 
     const handleTimeChange = (time: string, name: keyof ScheduleFormData) => {
@@ -384,111 +449,266 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
         });
     };
 
-    const handleSunOffsetChange = (value: number | undefined, name: 'sun_offset_hours' | 'sun_offset_minutes' | 'end_sun_offset_hours' | 'end_sun_offset_minutes') => {
-        let processedValue: number | string = value ?? 0;
-        if (name.endsWith('_hours')) processedValue = Math.max(0, Math.min(23, Number(processedValue)));
-        if (name.endsWith('_minutes')) processedValue = Math.max(0, Math.min(59, Number(processedValue)));
-        setFormData((prev: ScheduleFormData) => ({ ...prev, [name]: processedValue }));
-    };
-
-    const handleSunOffsetSignChange = (value: '+' | '-', name: 'sun_offset_sign' | 'end_sun_offset_sign') => {
-        setFormData((prev: ScheduleFormData) => ({ ...prev, [name]: value }));
-    };
-
     const handleSubmit = async () => {
         if (Object.keys(formErrors).length > 0) {
-            setSaveError(`Please fix validation errors.`);
+            setSaveError(`Please fix validation errors: ${Object.values(formErrors).join(' ')}`);
             return;
         }
         setIsSaving(true);
         setSaveError(null);
 
-        let finalCondition = formData.condition?.trim() || "";
-        if (formData.condition_type === 'simple') {
-            const conditionParts: string[] = [];
-            
-            if (formData.enable_condition_time && formData.condition_time_start && formData.condition_time_end) {
-                const s = formData.condition_time_start;
-                const e = formData.condition_time_end;
-                if (s <= e) {
-                    conditionParts.push(`('${s}' <= now().strftime('%H:%M') and now().strftime('%H:%M') <= '${e}')`);
+        const isChoose = !!formData.use_choose_mode;
+        const cooldownVal = Number(formData.cooldown_seconds || 0);
+        const randomWindowVal = Number(formData.random_window || 0);
+        const autoOffDelayVal = Number(formData.auto_off_delay || 0);
+
+        // Sanitize Choose Mode options with stable unique IDs
+        const cleanChooseOptions = (formData.choose_options || []).map((opt, optIdx) => {
+            const cleanOpt: any = {
+                id: opt.id || `opt_${optIdx}_${Date.now()}`,
+                name: opt.name,
+                entities: opt.entities || []
+            };
+
+            if (opt.service && opt.service.trim()) {
+                cleanOpt.service = opt.service.trim();
+            }
+
+            if (opt.end_service && opt.end_service.trim()) {
+                cleanOpt.end_service = opt.end_service.trim();
+            }
+
+            if (opt.sun_event) {
+                cleanOpt.sun_event = opt.sun_event;
+                if (opt.sun_offset) cleanOpt.sun_offset = opt.sun_offset;
+                if (opt.solar_elevation !== undefined && opt.solar_elevation !== null && String(opt.solar_elevation).trim() !== '') {
+                    cleanOpt.solar_elevation = Number(opt.solar_elevation);
+                }
+            } else if (opt.start_time) {
+                cleanOpt.start_time = opt.start_time;
+            }
+
+            if (opt.condition_rules && opt.condition_rules.length > 0) {
+                cleanOpt.condition_rules = opt.condition_rules.map((r, rIdx) => {
+                    const ruleId = r.id || `crule_${optIdx}_${rIdx}_${Date.now()}`;
+                    if (r.condition_type === 'time_window') {
+                        return {
+                            id: ruleId,
+                            condition_type: 'time_window',
+                            start_time: r.start_time || '21:00',
+                            end_time: r.end_time || '07:00'
+                        };
+                    }
+                    return {
+                        id: ruleId,
+                        condition_type: 'entity',
+                        entity_id: r.entity_id || '',
+                        operator: r.operator || '==',
+                        to_state: r.to_state || '',
+                        duration_seconds: Number(r.duration_seconds || 0)
+                    };
+                });
+                cleanOpt.condition_logic = opt.condition_logic || 'and';
+            }
+
+            if (opt.condition_template && opt.condition_template.trim()) {
+                cleanOpt.condition_template = opt.condition_template.trim();
+            }
+
+            if (opt.enable_condition_workday) {
+                cleanOpt.enable_condition_workday = true;
+                cleanOpt.workday_rule_workdays = opt.workday_rule_workdays !== false;
+                cleanOpt.workday_rule_weekends = opt.workday_rule_weekends !== false;
+                cleanOpt.workday_rule_holidays = opt.workday_rule_holidays !== false;
+            }
+
+            if (opt.calendar_rules && opt.calendar_rules.length > 0) {
+                cleanOpt.calendar_rules = opt.calendar_rules.map((cal, calIdx) => ({
+                    ...cal,
+                    id: cal.id || `cal_${optIdx}_${calIdx}_${Date.now()}`
+                }));
+                cleanOpt.calendar_logic = opt.calendar_logic || 'or';
+            }
+
+            if (opt.enable_otherwise && opt.otherwise_time) {
+                cleanOpt.enable_otherwise = true;
+                cleanOpt.otherwise_time = opt.otherwise_time;
+            }
+
+            if (opt.enable_end_time) {
+                cleanOpt.enable_end_time = true;
+                cleanOpt.end_time_trigger = opt.end_time_trigger || 'fixed';
+                if (cleanOpt.end_time_trigger === 'sun') {
+                    cleanOpt.end_sun_event = opt.end_sun_event || 'sunset';
+                    if (opt.end_sun_offset) cleanOpt.end_sun_offset = opt.end_sun_offset;
+                    if (opt.end_solar_elevation !== undefined && opt.end_solar_elevation !== null && String(opt.end_solar_elevation).trim() !== '') {
+                        cleanOpt.end_solar_elevation = Number(opt.end_solar_elevation);
+                    }
                 } else {
-                    conditionParts.push(`(now().strftime('%H:%M') >= '${s}' or now().strftime('%H:%M') <= '${e}')`);
+                    cleanOpt.end_time = opt.end_time || '21:00';
                 }
             }
-            
-            if (formData.enable_condition_state && formData.condition_entity && formData.condition_state) {
-                conditionParts.push(`is_state('${formData.condition_entity}', '${formData.condition_state}')`);
+
+            return cleanOpt;
+        });
+
+        const schedulePayload: any = {
+            name: formData.name.trim(),
+            domain: formData.domain,
+            service: formData.service,
+            entities: formData.entities.join(','),
+            days: formData.days.join(',')
+        };
+
+        if (formData.end_service && formData.end_service.trim()) {
+            schedulePayload.end_service = formData.end_service.trim();
+        }
+
+        if (formData.category && formData.category.trim()) {
+            schedulePayload.category = formData.category.trim();
+        }
+
+        if (cooldownVal > 0) schedulePayload.cooldown_seconds = cooldownVal;
+        if (formData.silent_log) schedulePayload.silent_log = true;
+        schedulePayload.boot_catchup_enabled = formData.boot_catchup_enabled !== false;
+
+        // Save State Verification & Retry Configuration
+        if (formData.enable_retry) {
+            schedulePayload.enable_retry = true;
+            schedulePayload.retry_attempts = Math.max(1, Math.min(3, Number(formData.retry_attempts || 1)));
+            schedulePayload.retry_delay = Math.max(5, Math.min(120, Number(formData.retry_delay || 30)));
+        } else {
+            schedulePayload.enable_retry = false;
+        }
+
+        if (isChoose) {
+            schedulePayload.use_choose_mode = true;
+            schedulePayload.choose_options = cleanChooseOptions;
+        } else {
+            schedulePayload.use_choose_mode = false;
+        }
+
+        // Active triggers
+        if (!isChoose && formData.trigger_time_active) {
+            schedulePayload.trigger_time_active = true;
+            schedulePayload.start_time = formData.start_time || '09:00';
+        }
+        if (!isChoose && formData.trigger_sun_active) {
+            schedulePayload.trigger_sun_active = true;
+            schedulePayload.sun_event = formData.sun_event || 'sunset';
+            const sun_offset = formData.sun_event ? `${formData.sun_offset_sign}${String(formData.sun_offset_hours || 0).padStart(2, '0')}:${String(formData.sun_offset_minutes || 0).padStart(2, '0')}` : undefined;
+            if (sun_offset) schedulePayload.sun_offset = sun_offset;
+            if (formData.solar_elevation !== '' && formData.solar_elevation !== undefined && formData.solar_elevation !== null) {
+                schedulePayload.solar_elevation = Number(formData.solar_elevation);
             }
-            
-            if (conditionParts.length > 0) {
-                finalCondition = `{{ ${conditionParts.join(' and ')} }}`;
-            } else {
-                finalCondition = "";
+        }
+        if (formData.trigger_device_active && formData.device_triggers && formData.device_triggers.length > 0) {
+            schedulePayload.trigger_device_active = true;
+            schedulePayload.device_trigger_logic = formData.device_trigger_logic || 'or';
+            schedulePayload.device_triggers = formData.device_triggers.map((t, tIdx) => ({
+                ...t,
+                id: t.id || `dev_trig_${tIdx}_${Date.now()}`
+            }));
+        }
+        if (formData.trigger_custom_active && formData.event_type && formData.event_type.trim()) {
+            schedulePayload.trigger_custom_active = true;
+            schedulePayload.event_type = formData.event_type.trim();
+            if (formData.event_data_filter && formData.event_data_filter.trim()) {
+                schedulePayload.event_data_filter = formData.event_data_filter.trim();
+            }
+        }
+        if (!isChoose && formData.trigger_interval_active && Number(formData.interval_seconds || 0) >= 5) {
+            schedulePayload.trigger_interval_active = true;
+            schedulePayload.interval_seconds = Number(formData.interval_seconds);
+        }
+
+        // Standard Mode Conditions
+        if (!isChoose) {
+            if (formData.condition_rules && formData.condition_rules.length > 0) {
+                schedulePayload.condition_rules = formData.condition_rules.map((cr, crIdx) => ({
+                    ...cr,
+                    id: cr.id || `crule_std_${crIdx}_${Date.now()}`
+                }));
+                schedulePayload.condition_logic = formData.condition_logic || 'and';
+            }
+            if (formData.condition && formData.condition.trim()) {
+                schedulePayload.condition = formData.condition.trim();
             }
         }
 
-        const sun_offset = formData.sun_event ? `${formData.sun_offset_sign}${String(formData.sun_offset_hours || 0).padStart(2, '0')}:${String(formData.sun_offset_minutes || 0).padStart(2, '0')}` : undefined;
-        
-        const end_time_value = formData.enable_end_time && (formData.end_time_trigger === 'fixed' || !formData.end_time_trigger) ? (formData.end_time || '17:00') : undefined;
-        const end_time_trigger_value = formData.enable_end_time ? (formData.end_time_trigger || 'fixed') : undefined;
-        const end_sun_event_value = formData.enable_end_time && formData.end_time_trigger === 'sun' ? (formData.end_sun_event || 'sunset') : undefined;
-        const end_sun_offset_value = formData.enable_end_time && formData.end_time_trigger === 'sun' ? `${formData.end_sun_offset_sign}${String(formData.end_sun_offset_hours || 0).padStart(2, '0')}:${String(formData.end_sun_offset_minutes || 0).padStart(2, '0')}` : undefined;
-            
-        const autoOffDelayVal = formData.auto_off_delay === '' || formData.auto_off_delay === undefined ? undefined : Number(formData.auto_off_delay);
-        const cooldownVal = formData.cooldown_seconds === '' || formData.cooldown_seconds === undefined ? undefined : Number(formData.cooldown_seconds);
-        const solarElevVal = formData.solar_elevation === '' || formData.solar_elevation === undefined ? undefined : Number(formData.solar_elevation);
+        // Standard Mode End Action
+        if (!isChoose && formData.enable_end_time) {
+            schedulePayload.enable_end_time = true;
+            schedulePayload.end_time_trigger = formData.end_time_trigger || 'fixed';
+            if (schedulePayload.end_time_trigger === 'sun') {
+                schedulePayload.end_sun_event = formData.end_sun_event || 'sunset';
+                const end_sun_offset = `${formData.end_sun_offset_sign}${String(formData.end_sun_offset_hours || 0).padStart(2, '0')}:${String(formData.end_sun_offset_minutes || 0).padStart(2, '0')}`;
+                schedulePayload.end_sun_offset = end_sun_offset;
+                if (formData.end_solar_elevation !== '' && formData.end_solar_elevation !== undefined && formData.end_solar_elevation !== null) {
+                    schedulePayload.end_solar_elevation = Number(formData.end_solar_elevation);
+                }
+            } else {
+                schedulePayload.end_time = formData.end_time || '17:00';
+            }
+        }
 
-        const schedulePayload: Omit<Schedule, 'id' | 'enabled'> = {
-            domain: formData.domain,
-            name: formData.name.trim(),
-            category: formData.category ? formData.category.trim() : "",
-            cooldown_seconds: cooldownVal,
-            
-            workday_rule_workdays: formData.workday_rule_workdays,
-            workday_rule_weekends: formData.workday_rule_weekends,
-            workday_rule_holidays: formData.workday_rule_holidays,
-            workday_sensor: formData.workday_sensor || undefined,
-            calendar_entity: formData.calendar_entity ? formData.calendar_entity.trim() : "",
-            boot_catchup_enabled: formData.boot_catchup_enabled,
-            solar_elevation: solarElevVal,
+        // Workday Rules
+        if (!isChoose && formData.enable_workday_rules) {
+            schedulePayload.enable_workday_rules = true;
+            schedulePayload.workday_rule_workdays = formData.workday_rule_workdays !== false;
+            schedulePayload.workday_rule_weekends = formData.workday_rule_weekends !== false;
+            schedulePayload.workday_rule_holidays = formData.workday_rule_holidays !== false;
+            schedulePayload.workday_sensor = formData.workday_sensor || detectedWorkdaySensor;
+        }
 
-            start_time: formData.start_time,
-            entities: formData.entities.join(','),
-            service: formData.service,
-            days: formData.days.join(','),
-            
-            trigger_time_active: formData.trigger_time_active,
-            trigger_sun_active: formData.trigger_sun_active,
-            trigger_device_active: formData.trigger_device_active,
-            trigger_custom_active: formData.trigger_custom_active,
-            time_ranges: formData.time_ranges && formData.time_ranges.length > 0 ? formData.time_ranges : undefined,
+        // Calendar Rules
+        const hasCalendarFilter = Boolean((formData.calendar_rules && formData.calendar_rules.length > 0) || (formData.calendar_entity && formData.calendar_entity.trim()));
+        if (!isChoose && hasCalendarFilter) {
+            schedulePayload.calendar_rules = (formData.calendar_rules || []).map((cal, calIdx) => ({
+                ...cal,
+                id: cal.id || `cal_std_${calIdx}_${Date.now()}`
+            }));
+            schedulePayload.calendar_logic = formData.calendar_logic || 'or';
+            if (formData.calendar_entity) schedulePayload.calendar_entity = formData.calendar_entity.trim();
+        }
 
-            additional_actions: formData.additional_actions && formData.additional_actions.length > 0 ? formData.additional_actions : undefined,
-            swing_mode: formData.service === 'climate.set_swing_mode' ? formData.swing_mode?.trim() : undefined,
+        // Enhancements
+        if (formData.enable_entity_guards && formData.entity_guards && formData.entity_guards.length > 0) {
+            schedulePayload.entity_guards = formData.entity_guards.map((g, gIdx) => ({
+                ...g,
+                id: g.id || `guard_${gIdx}_${Date.now()}`
+            }));
+        }
+        if (formData.additional_actions && formData.additional_actions.length > 0) {
+            schedulePayload.additional_actions = formData.additional_actions.map((act, actIdx) => ({
+                ...act,
+                id: act.id || `act_${actIdx}_${Date.now()}`
+            }));
+        }
+        if (formData.ai_config && formData.ai_config.enabled) {
+            schedulePayload.ai_config = formData.ai_config;
+        }
+        if (formData.notification_config && formData.notification_config.enabled) {
+            schedulePayload.notification_config = formData.notification_config;
+        }
 
-            condition: finalCondition || undefined,
-            condition_type: formData.condition_type, 
-            enable_condition_time: formData.enable_condition_time,
-            enable_condition_state: formData.enable_condition_state,
+        // Service specifics
+        if (formData.service === 'climate.set_swing_mode' && formData.swing_mode) {
+            schedulePayload.swing_mode = formData.swing_mode.trim();
+        }
+        if (formData.service === 'cover.set_cover_position' && formData.position !== '') {
+            schedulePayload.position = Number(formData.position);
+        }
+        if (formData.service === 'climate.set_temperature' && formData.temperature !== '') {
+            schedulePayload.temperature = Number(formData.temperature);
+        }
+        if (formData.service === `${formData.domain}.set_preset_mode` && formData.preset_mode) {
+            schedulePayload.preset_mode = formData.preset_mode;
+        }
 
-            device_triggers: formData.trigger_device_active ? formData.device_triggers : undefined,
-            device_trigger_logic: formData.trigger_device_active ? formData.device_trigger_logic : undefined,
-            event_type: formData.trigger_custom_active ? formData.event_type.trim() : undefined, 
-            event_data_filter: formData.trigger_custom_active ? formData.event_data_filter.trim() : undefined,
-
-            auto_off_delay: autoOffDelayVal && !isNaN(autoOffDelayVal) ? autoOffDelayVal : undefined,
-            sun_event: formData.sun_event || undefined,
-            sun_offset: sun_offset,
-            enable_end_time: formData.enable_end_time,
-            end_time: end_time_value,
-            end_time_trigger: end_time_trigger_value,
-            end_sun_event: end_sun_event_value,
-            end_sun_offset: end_sun_offset_value,
-            enable_date_range: formData.enable_date_range,
-            start_date: formData.enable_date_range ? formData.start_date || undefined : undefined,
-            end_date: formData.enable_date_range ? formData.end_date || undefined : undefined,
-        };
+        if (autoOffDelayVal > 0) schedulePayload.auto_off_delay = autoOffDelayVal;
+        if (randomWindowVal > 0) schedulePayload.random_window = randomWindowVal;
+        if (formData.actions && formData.actions.trim()) schedulePayload.actions = formData.actions.trim();
 
         try {
             await onSave(schedulePayload, isDuplicating ? undefined : scheduleToEdit?.id);
@@ -504,12 +724,20 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
     return (
         <Modal
             variant={ModalVariant.large}
-            width={isMaximized ? '96vw' : '85vw'}
+            width={isMaximized ? '96vw' : '88vw'}
             title={modalTitle}
             isOpen={isOpen}
             onClose={onClose}
             actions={[
-                <Button key="save" variant="primary" onClick={handleSubmit} isDisabled={isSaving || activeTabKey !== 2 || Object.keys(formErrors).length > 0} isLoading={isSaving}> Save </Button>,
+                <Button
+                    key="save"
+                    variant="primary"
+                    onClick={handleSubmit}
+                    isDisabled={isSaving || Object.keys(formErrors).length > 0}
+                    isLoading={isSaving}
+                >
+                    Save Schedule
+                </Button>,
                 <Button key="cancel" variant="link" onClick={onClose} isDisabled={isSaving}> Cancel </Button>
             ]}
         >
@@ -537,28 +765,28 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
                         formData={formData} 
                         handleChange={handleChange} 
                         handleSelectChange={handleSelectChange} 
-                        isLoadingEntities={isLoadingEntities} 
+                        handleCheckboxChange={handleCheckboxChange} 
                         onNext={handleNext} 
                         errors={formErrors} 
                         isNextDisabled={!isTabValid(1)} 
                         availableCategories={availableCategories} 
+                        allEntities={allEntities}
+                        haServicesCatalog={haServicesCatalog}
                      />
                 </Tab>
-                <Tab eventKey={1} title={<TabTitleText>2. Triggers</TabTitleText>}>
+                <Tab eventKey={1} title={<TabTitleText>2. Triggers & Conditions</TabTitleText>}>
                     <TimeTab 
                         formData={formData} 
                         handleChange={handleChange} 
-                        handleCheckboxChange={handleCheckboxChange} 
                         handleTimeChange={handleTimeChange} 
                         handleDayChange={handleDayChange} 
-                        handleSunOffsetChange={handleSunOffsetChange} 
-                        handleSunOffsetSignChange={handleSunOffsetSignChange} 
                         handleSelectChange={handleSelectChange} 
                         onPrevious={handlePrevious} 
                         onNext={handleNext} 
                         errors={formErrors} 
                         isNextDisabled={!isTabValid(2)} 
                         allEntities={allEntities} 
+                        haServicesCatalog={haServicesCatalog}
                     />
                 </Tab>
                 <Tab eventKey={2} title={<TabTitleText>3. Options & Review</TabTitleText>}>
@@ -573,7 +801,7 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
                         onAttributeClick={(key) => {
                             const currentActions = formData.actions || '{}';
                             try {
-                                let actionsObj: { [key: string]: any } = {};
+                                let actionsObj: Record<string, any> = {};
                                 if (currentActions.trim() !== '') { actionsObj = JSON.parse(currentActions); }
                                 actionsObj[key] = 'value';
                                 const newActions = JSON.stringify(actionsObj, null, 2);
@@ -584,6 +812,7 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
                             }
                         }} 
                         allEntities={allEntities} 
+                        haServicesCatalog={haServicesCatalog}
                      />
                 </Tab>
             </Tabs>

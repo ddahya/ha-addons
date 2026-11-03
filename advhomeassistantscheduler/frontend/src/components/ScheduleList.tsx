@@ -12,11 +12,14 @@ interface ScheduleListProps {
   allEntities: Entity[];
   onReorder: (schedules: Schedule[]) => void;
   onRunNow: (id: string) => void;
-  onRunEnd: (id: string) => void; // <-- THE FIX: Add the missing prop here
+  onRunEnd: (id: string) => void;
+  onRunBranch?: (id: string, branchId: string) => void;
   onEdit: (schedule: Schedule) => void;
   onDelete: (id: string) => void;
   onToggle: (id: string, currentEnabledState: boolean) => void;
   onDuplicate: (schedule: Schedule) => void;
+  onViewTraces?: (schedule: Schedule) => void;
+  onExportSingle?: (schedule: Schedule) => void;
   sunTimes: SunTimesData | null;
 }
 
@@ -33,7 +36,9 @@ const ScheduleList: React.FC<ScheduleListProps> = ({ schedules, allEntities, onR
     if (over && active.id !== over.id) {
         const oldIndex = flatSchedules.findIndex((s) => s.id === active.id);
         const newIndex = flatSchedules.findIndex((s) => s.id === over.id);
-        onReorder(arrayMove(flatSchedules, oldIndex, newIndex));
+        if (oldIndex !== -1 && newIndex !== -1) {
+            onReorder(arrayMove(flatSchedules, oldIndex, newIndex));
+        }
     }
   };
 
@@ -55,12 +60,11 @@ const ScheduleList: React.FC<ScheduleListProps> = ({ schedules, allEntities, onR
                         isExpanded={expanded.includes(groupKey)}
                         id={groupKey}
                     >
-                        {allEntities.find(e => e.entity_id === groupKey)?.attributes.friendly_name || groupKey} ({schedules[groupKey].length})
+                        {allEntities.find(e => e.entity_id === groupKey)?.attributes?.friendly_name || groupKey} ({schedules[groupKey].length})
                     </AccordionToggle>
                     <AccordionContent id={`content-${groupKey}`} isHidden={!expanded.includes(groupKey)}>
                         <Gallery hasGutter minWidths={{ default: '100%', md: '48%', lg: '32%', xl: '24%' }}>
                             {schedules[groupKey].map((schedule) => (
-                                // THE FIX: Ensure all props, including onRunEnd, are passed down
                                 <ScheduleCard key={schedule.id} schedule={schedule} allEntities={allEntities} {...cardProps} />
                             ))}
                         </Gallery>
@@ -78,7 +82,6 @@ const ScheduleList: React.FC<ScheduleListProps> = ({ schedules, allEntities, onR
         <SortableContext items={schedules.map(s => s.id)} strategy={rectSortingStrategy}>
             <Gallery hasGutter minWidths={{ default: '100%', md: '48%', lg: '32%', xl: '24%' }}>
               {schedules.map((schedule) => (
-                // THE FIX: Ensure all props, including onRunEnd, are passed down
                 <ScheduleCard key={schedule.id} schedule={schedule} allEntities={allEntities} {...cardProps} />
               ))}
             </Gallery>

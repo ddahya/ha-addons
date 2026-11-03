@@ -1,4 +1,4 @@
-ARG BUILD_FROM=ghcr.io/hassio-addons/base:20.1.0
+ARG BUILD_FROM=ghcr.io/hassio-addons/base:21.0.8
 
 # Stage 1: Build frontend using Node
 FROM node:18-alpine AS frontend
@@ -12,7 +12,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Final image based on HA add-on base
-ARG BUILD_FROM=ghcr.io/hassio-addons/base:21.0.1
+ARG BUILD_FROM=ghcr.io/hassio-addons/base:21.0.8
 FROM ${BUILD_FROM}
 
 
