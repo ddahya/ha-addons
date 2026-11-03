@@ -1,6 +1,6 @@
 # --- FINAL RESTORED config.yaml ---
 name: Advance Scheduler Addon
-version: "1.0.0"
+version: "1.0.1"
 slug: advhomeassistantscheduler
 description: Advanced Home Assistant scheduler.
 
