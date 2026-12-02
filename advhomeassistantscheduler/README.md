@@ -53,7 +53,6 @@ Run time-based schedules, sun events, reactive device state changes, and custom 
 ### 📁 Fault-Tolerant Directory Storage
 * Saves each schedule in its own isolated file: `/share/adv-scheduler/schedules/{id}.json`.
 * If one file is ever corrupted, all other schedules continue running unaffected.
-* Automatically migrates legacy monolithic `schedules.json` files on first boot.
 
 ### 🔄 Boot & Restart State Catch-Up
 * Automatically evaluates whether the current time falls inside an active schedule window on startup or reboot and immediately synchronizes device states.
@@ -91,7 +90,7 @@ code Yaml
 
 rest_command:
   scheduler_toggle_tag:
-    url: "http://localhost:5000/api/categories/toggle"
+    url: "http://local-advhomeassistantscheduler:5000/api/categories/toggle"
     method: POST
     headers:
       Content-Type: "application/json"

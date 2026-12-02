@@ -1,11 +1,11 @@
 // scheduler_unified/frontend/src/App.tsx
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
     Button, PageSection, PageSectionVariants, Toolbar, ToolbarContent,
     ToolbarItem, Title, Alert, Bullseye, Spinner, SearchInput,
     Dropdown, MenuToggle, DropdownList, DropdownItem, ToolbarGroup,
     AlertGroup, AlertActionCloseButton, ToggleGroup, ToggleGroupItem,
-    Divider
+    Divider, Label, Flex, FlexItem
 } from '@patternfly/react-core';
 import PlusCircleIcon from '@patternfly/react-icons/dist/esm/icons/plus-circle-icon';
 import EllipsisVIcon from '@patternfly/react-icons/dist/esm/icons/ellipsis-v-icon';
@@ -27,7 +27,8 @@ import {
     runScheduleNow as apiRunScheduleNow, saveScheduleOrder as apiSaveScheduleOrder,
     runScheduleEndNow as apiRunScheduleEndNow, toggleCategory as apiToggleCategory,
     runScheduleBranchNow as apiRunScheduleBranchNow, downloadSingleSchedule as apiDownloadSingleSchedule,
-    fetchHaServicesCatalog
+    clearManualOverride as apiClearManualOverride, fetchHaServicesCatalog,
+    reloadSchedulesFromDisk as apiReloadSchedulesFromDisk, restartAddon as apiRestartAddon
 } from './api';
 import { useHaTheme } from './hooks/useHaTheme';
 
@@ -48,6 +49,7 @@ function App() {
     const [isDuplicating, setIsDuplicating] = useState(false);
     const [alerts, setAlerts] = useState<AppAlert[]>([]);
     const [groupBy, setGroupBy] = useState<GroupByType>('none');
+    const [selectedCategory, setSelectedCategory] = useState<string>('all');
     
     const [showDisabledSchedules, setShowDisabledSchedules] = useState<boolean>(() => {
         return localStorage.getItem('adv_scheduler_show_disabled') === 'true';
@@ -61,12 +63,32 @@ function App() {
     const [isTagOverridesModalOpen, setIsTagOverridesModalOpen] = useState(false);
     const [traceSchedule, setTraceSchedule] = useState<Schedule | null>(null);
 
-    const removeAlert = useCallback((key: number) => { setAlerts(prevAlerts => prevAlerts.filter(alert => alert.key !== key)); }, []);
+    const alertCounterRef = useRef(0);
+    const alertTimersRef = useRef<Map<number, number>>(new Map());
+
+    const removeAlert = useCallback((key: number) => {
+        const timerId = alertTimersRef.current.get(key);
+        if (timerId !== undefined) {
+            window.clearTimeout(timerId);
+            alertTimersRef.current.delete(key);
+        }
+        setAlerts(prevAlerts => prevAlerts.filter(alert => alert.key !== key));
+    }, []);
+
     const addAlert = useCallback((title: string, variant: AppAlert['variant'], timeout = 5000) => {
-        const key = Date.now();
+        alertCounterRef.current += 1;
+        const key = alertCounterRef.current;
         setAlerts(prevAlerts => [...prevAlerts, { key, title, variant }]);
-        setTimeout(() => removeAlert(key), timeout);
+        const timerId = window.setTimeout(() => removeAlert(key), timeout);
+        alertTimersRef.current.set(key, timerId);
     }, [removeAlert]);
+
+    useEffect(() => {
+        return () => {
+            alertTimersRef.current.forEach(timerId => window.clearTimeout(timerId));
+            alertTimersRef.current.clear();
+        };
+    }, []);
 
     useHaTheme();
 
@@ -183,6 +205,17 @@ function App() {
         }
     };
 
+    const handleClearOverride = async (id: string) => {
+        const schedule = schedules.find(s => s.id === id);
+        try {
+            await apiClearManualOverride(id);
+            addAlert(`Cleared manual override for '${schedule?.name}' and reconciled target.`, 'info');
+            fetchSchedulesAndEntities();
+        } catch (err: any) {
+            addAlert(err.message || "Failed to clear manual override.", 'danger');
+        }
+    };
+
     const handleExportSingle = async (schedule: Schedule) => {
         try {
             await apiDownloadSingleSchedule(schedule.id, `${schedule.id}.json`);
@@ -192,7 +225,6 @@ function App() {
         }
     };
 
-    // Merges visible reordered schedules back into full list to prevent erasing disabled schedules
     const handleReorder = (newSubset: Schedule[]) => {
         setSchedules(prevMaster => {
             const reorderedSubsetIds = new Set(newSubset.map(s => String(s.id)));
@@ -225,10 +257,37 @@ function App() {
         addAlert("Exported schedules file to downloads.", "success");
     };
 
+    const handleReloadFromDisk = async () => {
+        try {
+            const res = await apiReloadSchedulesFromDisk();
+            addAlert(res.message || "Reloaded schedules from disk.", "success");
+            await fetchSchedulesAndEntities();
+        } catch (err: any) {
+            addAlert(err.message || "Failed to reload schedules from disk.", "danger");
+        }
+    };
+
+    const handleRestartApp = async () => {
+        if (!window.confirm("Restart the Advance Scheduler add-on? The UI will reconnect in a few seconds.")) {
+            return;
+        }
+        try {
+            await apiRestartAddon();
+            addAlert("Restarting Advance Scheduler add-on... Refreshing in 6 seconds.", "info", 7000);
+            window.setTimeout(() => window.location.reload(), 6000);
+        } catch (err: any) {
+            addAlert(err.message || "Failed to restart add-on.", "danger");
+        }
+    };
+
     const processedSchedules = useMemo(() => {
         const filtered = schedules.filter(s => {
             if (!showDisabledSchedules && !s.enabled) {
                 return false;
+            }
+            if (selectedCategory !== 'all') {
+                const cat = (s.category && s.category.trim()) ? s.category.trim() : 'Uncategorized';
+                if (cat !== selectedCategory) return false;
             }
             const term = searchTerm.toLowerCase();
             if (!term) return true;
@@ -257,7 +316,7 @@ function App() {
             }, {} as Record<string, Schedule[]>);
         }
         return filtered;
-    }, [schedules, searchTerm, groupBy, showDisabledSchedules]);
+    }, [schedules, searchTerm, groupBy, showDisabledSchedules, selectedCategory]);
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
@@ -278,7 +337,7 @@ function App() {
                                 <Dropdown isOpen={isKebabOpen} onSelect={() => setIsKebabOpen(false)} popperProps={{ position: 'right' }} toggle={toggleRef => ( <MenuToggle ref={toggleRef} onClick={() => setIsKebabOpen(!isKebabOpen)} variant="plain" aria-label="Global actions menu"><EllipsisVIcon /></MenuToggle> )} shouldFocusToggleOnSelect>
                                     <DropdownList>
                                         <DropdownItem key="tag-overrides" icon={<TagIcon />} onClick={() => setIsTagOverridesModalOpen(true)}>
-                                            Tag & Vacation Overrides...
+                                            Tag &amp; Vacation Overrides...
                                         </DropdownItem>
                                         
                                         <DropdownItem key="toggle-disabled" icon={showDisabledSchedules ? <CheckIcon /> : <EyeSlashIcon />} onClick={toggleShowDisabled}>
@@ -294,6 +353,11 @@ function App() {
                                         <DropdownItem key="export" onClick={handleExport}>Export Schedules</DropdownItem>
                                         <DropdownItem key="event-viewer" onClick={() => setIsEventViewerOpen(true)}>HA Event Viewer</DropdownItem>
                                         <DropdownItem key="system-logs" onClick={() => setIsLogViewerOpen(true)}>System Logs</DropdownItem>
+
+                                        <Divider />
+
+                                        <DropdownItem key="reload-disk" onClick={handleReloadFromDisk}>🔄 Reload Schedules from Disk</DropdownItem>
+                                        <DropdownItem key="restart-app" isDanger onClick={handleRestartApp}>🔁 Restart App</DropdownItem>
                                     </DropdownList>
                                 </Dropdown>
                             </ToolbarItem>
@@ -305,6 +369,37 @@ function App() {
             <PageSection isFilled>
                 {isLoading ? ( <Bullseye><Spinner size="xl" /></Bullseye> ) : ( <>
                     {error && <Alert variant="danger" isInline title={error} actionClose={<Button variant="plain" onClick={() => setError(null)}>X</Button>} className="pf-v5-u-mb-md"/>}
+
+                    {availableCategories.length > 0 && (
+                        <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'wrap' }} className="pf-v5-u-mb-md">
+                            <FlexItem>
+                                <Label
+                                    isCompact
+                                    color={selectedCategory === 'all' ? 'blue' : 'grey'}
+                                    onClick={() => setSelectedCategory('all')}
+                                    style={{ cursor: 'pointer' }}
+                                >
+                                    All ({schedules.filter(s => showDisabledSchedules || s.enabled).length})
+                                </Label>
+                            </FlexItem>
+                            {availableCategories.map(cat => {
+                                const cnt = schedules.filter(s => (showDisabledSchedules || s.enabled) && (s.category || '').trim() === cat).length;
+                                if (cnt === 0) return null;
+                                return (
+                                    <FlexItem key={cat}>
+                                        <Label
+                                            isCompact
+                                            color={selectedCategory === cat ? 'blue' : 'grey'}
+                                            onClick={() => setSelectedCategory(selectedCategory === cat ? 'all' : cat)}
+                                            style={{ cursor: 'pointer' }}
+                                        >
+                                            {cat} ({cnt})
+                                        </Label>
+                                    </FlexItem>
+                                );
+                            })}
+                        </Flex>
+                    )}
                     
                     {!showDisabledSchedules && disabledHiddenCount > 0 && (
                         <div style={{ marginBottom: '1rem', fontSize: '12px', color: 'var(--pf-v5-global--Color--200)' }}>
@@ -319,6 +414,7 @@ function App() {
                         onRunNow={handleRunScheduleNow}
                         onRunEnd={handleRunScheduleEnd}
                         onRunBranch={handleRunScheduleBranch}
+                        onClearOverride={handleClearOverride}
                         onExportSingle={handleExportSingle}
                         onEdit={handleEditSchedule}
                         onDelete={handleDeleteSchedule}

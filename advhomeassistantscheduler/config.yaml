@@ -1,6 +1,6 @@
 # --- FINAL RESTORED config.yaml ---
 name: Advance Scheduler Addon
-version: "1.0.1"
+version: "2.0.0"
 slug: advhomeassistantscheduler
 description: Advanced Home Assistant scheduler.
 
@@ -16,8 +16,6 @@ homeassistant_api: true
 hassio_role: default
 
 # --- Networking & Storage ---
-ports:
-  "5000/tcp": 5000
 map:
   - data:rw # Correct mapping syntax
   - share:rw
@@ -29,13 +27,6 @@ panel_icon: mdi:calendar-clock
 panel_title: Adv Scheduler
 panel_admin: true # Optional
 
-# schema:
-#   schedule_file_path:
-#     type: string
-#     description: "The full path where the schedules.json file will be stored. Use a path starting with /share/ for easy access."
-#     default: "/data/schedules.json"
-
 # --- Configuration Options ---
 schema:
-  schedule_file_path: str? # Optional config for schedule file path
-# --- END FINAL RESTORED config.yaml ---
+  schedule_file_path: str? # Directory path where per-schedule JSON files are stored

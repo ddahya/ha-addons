@@ -27,6 +27,13 @@ const getFriendlyActionName = (service?: string): string => {
     return action.charAt(0).toUpperCase() + action.slice(1);
 };
 
+const DYNAMIC_PROFILE_SHORT: Record<string, string> = {
+    solar_cover: '☀️ Solar Cover',
+    climate_adaptive: '🔥 Adaptive Climate',
+    proportional: '📈 Proportional',
+    binary_hysteresis: '🔁 Hysteresis'
+};
+
 const InfoStack: React.FC<{ icon: React.ReactNode; label: string; children: React.ReactNode }> = ({ icon, label, children }) => (
     <div>
         <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsXs' }}>
@@ -43,6 +50,7 @@ interface ScheduleCardProps {
   onRunNow: (id: string) => void;
   onRunEnd: (id: string) => void;
   onRunBranch?: (id: string, branchId: string) => void;
+  onClearOverride?: (id: string) => void;
   onEdit: (schedule: Schedule) => void;
   onDelete: (id: string) => void;
   onToggle: (id: string, currentEnabledState: boolean) => void;
@@ -58,6 +66,7 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
   onRunNow,
   onRunEnd,
   onRunBranch,
+  onClearOverride,
   onEdit,
   onDelete,
   onToggle,
@@ -69,7 +78,6 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
   const [isKebabOpen, setIsKebabOpen] = useState(false);
   const [isRunMenuOpen, setIsRunMenuOpen] = useState(false);
   
-  // Directly bind sortable using schedule.id exactly as in your working baseline
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: schedule.id });
 
   const handleToggleChange = (_event: FormEvent<HTMLInputElement>, _checked: boolean) => {
@@ -83,7 +91,6 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
   const displayDays = useMemo(() => formatDays(schedule.days ? schedule.days.split(',') : []), [schedule.days]);
   const timeRemaining = useCountdown(schedule.next_trigger_utc);
 
-  // Live Safety Guards status evaluation against live entity states
   const blockedGuards = useMemo(() => {
     if (!schedule.entity_guards || schedule.entity_guards.length === 0 || !allEntities) return [];
     return schedule.entity_guards.filter(g => {
@@ -124,6 +131,22 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
         });
     }
 
+    if (schedule.use_dynamic_mode && schedule.dynamic_config) {
+        const d = schedule.dynamic_config;
+        if (d.pause_entity?.trim()) requiredIds.add(d.pause_entity.trim());
+        if (d.enable_alarm_control && d.alarm_entity?.trim()) requiredIds.add(d.alarm_entity.trim());
+        if (d.resident_sensor?.trim()) requiredIds.add(d.resident_sensor.trim());
+        if (d.source_entity?.trim()) requiredIds.add(d.source_entity.trim());
+        if (d.outside_temp_sensor?.trim()) requiredIds.add(d.outside_temp_sensor.trim());
+        if (d.virtual_position_helper?.trim()) requiredIds.add(d.virtual_position_helper.trim());
+        if (d.forecast_boost_enabled && d.forecast_entity_id?.trim()) requiredIds.add(d.forecast_entity_id.trim());
+        (d.presence_entities || []).forEach(p => { if (p?.trim()) requiredIds.add(p.trim()); });
+        (d.hysteresis_rules || []).forEach(hr => {
+            if (hr.entity_id?.trim()) requiredIds.add(hr.entity_id.trim());
+            if (hr.fallback_entity_id?.trim()) requiredIds.add(hr.fallback_entity_id.trim());
+        });
+    }
+
     const existingIds = new Set(allEntities.map(e => e.entity_id));
     const missing: string[] = [];
     requiredIds.forEach(id => { if (!existingIds.has(id)) missing.push(id); });
@@ -158,23 +181,23 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
         return `${optsWithEnd.length} Option Close Times`;
     }
     if (!schedule.enable_end_time) return null;
-    let displayTime = '';
     if (schedule.end_time_trigger === 'sun') {
         const eventName = schedule.end_sun_event === 'sunrise' ? '☀️' : '🌙';
         const offset = schedule.end_sun_offset?.replace(/^[+]/, '') || '';
-        displayTime = `${eventName} ${offset && offset !== '00:00' ? ` (${offset})` : ''}`;
-    } else {
-        displayTime = formatTime(schedule.end_time);
+        return `${eventName} ${offset && offset !== '00:00' ? ` (${offset})` : ''}`;
     }
-    return displayTime;
+    return formatTime(schedule.end_time);
   }, [schedule]);
 
   const actionSummary = useMemo(() => {
+    if (schedule.use_dynamic_mode && schedule.dynamic_config) {
+        return DYNAMIC_PROFILE_SHORT[schedule.dynamic_config.profile] || '🎚️ Adaptive';
+    }
     const primary = getFriendlyActionName(schedule.service);
     const count = schedule.additional_actions?.length || 0;
     if (count > 0) return `${primary} (+${count} more)`;
     return primary;
-  }, [schedule.service, schedule.additional_actions]);
+  }, [schedule.use_dynamic_mode, schedule.dynamic_config, schedule.service, schedule.additional_actions]);
 
   const lastTraceIndicator = useMemo(() => {
       if (!schedule.last_trace_status) return null;
@@ -203,8 +226,74 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
       );
   }, [schedule, onViewTraces]);
 
+  const isDynamicMode = Boolean(schedule.use_dynamic_mode && schedule.dynamic_config);
+  const dynStatus = schedule.dynamic_status;
+  const hasManualOverride = Boolean(dynStatus && (dynStatus.status === 'manual_override' || (dynStatus.override_count || 0) > 0));
+
+  const adaptivePlainSummary = useMemo(() => {
+      if (!schedule.use_dynamic_mode || !schedule.dynamic_config) return null;
+      const d = schedule.dynamic_config;
+      const parts: string[] = [];
+      if (d.profile === 'solar_cover') {
+          parts.push(`${d.window_azimuth ?? 250}°`);
+      } else if (d.profile === 'climate_adaptive') {
+          parts.push(`${d.comfort_temp ?? 21.5}°C / Eco ${d.eco_temp ?? 17.5}°C`);
+      }
+      if (d.hysteresis_rules && d.hysteresis_rules.length > 0) {
+          const ruleSummary = d.hysteresis_rules
+              .filter(r => r.entity_id)
+              .map(r => {
+                  const shortName = r.entity_id.replace(/^sensor\./, '').replace(/_active_power|_current_temperature|_t_h_temperature/g, '').replace(/_/g, ' ');
+                  const op = r.direction === 'below' ? '≤' : '≥';
+                  return `${shortName} ${op}${r.start_threshold}`;
+              })
+              .join(' & ');
+          if (ruleSummary) parts.push(ruleSummary);
+      }
+      if (d.forecast_boost_enabled && d.forecast_threshold_offset) {
+          parts.push(`forecast ${Number(d.forecast_threshold_offset) > 0 ? '+' : ''}${d.forecast_threshold_offset}`);
+      }
+      return parts.join(' • ') || null;
+  }, [schedule.use_dynamic_mode, schedule.dynamic_config]);
+
+  const dynamicBadge = useMemo(() => {
+      if (!isDynamicMode) return null;
+      const st = dynStatus?.status || 'idle';
+      const detail = dynStatus?.detail || 'Adaptive control active';
+      if (st === 'manual_override') {
+          return (
+              <Tooltip content={`${detail}${dynStatus?.override_expires_utc ? ` (Expires ${new Date(dynStatus.override_expires_utc).toLocaleTimeString()})` : ''}`}>
+                  <Label isCompact color="orange">🖐️ Manual Override</Label>
+              </Tooltip>
+          );
+      }
+      if (st === 'paused') {
+          return <Tooltip content={detail}><Label isCompact color="grey">⏸️ Paused</Label></Tooltip>;
+      }
+      if (st === 'resident_asleep') {
+          return <Tooltip content={detail}><Label isCompact color="purple">😴 Asleep</Label></Tooltip>;
+      }
+      if (st === 'guard_blocked') {
+          return <Tooltip content={detail}><Label isCompact color="red">🛡️ Guard Held</Label></Tooltip>;
+      }
+      if (st === 'tracking') {
+          return <Tooltip content={detail}><Label isCompact color="green">🎚️ Active {dynStatus?.target_display || ''}</Label></Tooltip>;
+      }
+      return (
+          <Tooltip content={detail}>
+              <Label isCompact color="blue">🎚️ Adaptive</Label>
+          </Tooltip>
+      );
+  }, [isDynamicMode, dynStatus]);
+
   const cardStyle: CSSProperties = {
-      borderLeft: `3px solid ${ missingEntities.length > 0 ? 'var(--pf-v5-global--warning-color--100)' : schedule.enabled ? 'var(--pf-v5-global--info-color--100)' : 'transparent' }`,
+      borderLeft: `3px solid ${
+          missingEntities.length > 0 || hasManualOverride
+              ? 'var(--pf-v5-global--warning-color--100)'
+              : schedule.enabled
+                  ? 'var(--pf-v5-global--info-color--100)'
+                  : 'transparent'
+      }`,
       height: '100%'
   };
 
@@ -216,9 +305,9 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
       } catch { return dateStr; }
   };
 
-  const isChooseMode = Boolean(schedule.use_choose_mode && schedule.choose_options);
-  const isTimeTrigger = schedule.trigger_time_active || schedule.trigger_sun_active;
-  const isEventTrigger = schedule.trigger_device_active || schedule.trigger_custom_active;
+  const isChooseMode = Boolean(!isDynamicMode && schedule.use_choose_mode && schedule.choose_options);
+  const isTimeTrigger = Boolean(!isDynamicMode && (schedule.trigger_time_active || schedule.trigger_sun_active));
+  const isEventTrigger = Boolean(!isDynamicMode && (schedule.trigger_device_active || schedule.trigger_custom_active));
   const guardCount = schedule.entity_guards?.length || 0;
 
   return (
@@ -230,7 +319,7 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
         opacity: isDragging ? 0.7 : 1,
         position: 'relative',
         zIndex: isDragging ? 9999 : 'auto',
-        touchAction: 'pan-y', // Allows natural vertical scrolling on mobile touch screens
+        touchAction: 'pan-y',
         height: '100%'
       }}
       {...attributes}
@@ -250,6 +339,7 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
                           {schedule.category && (
                               <FlexItem><Label isCompact color="purple" icon={<TagIcon />}>{schedule.category}</Label></FlexItem>
                           )}
+                          {dynamicBadge && <FlexItem>{dynamicBadge}</FlexItem>}
                           {isChooseMode && (
                               <FlexItem>
                                   <Popover
@@ -258,7 +348,7 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
                                           <ul style={{ margin: 0, paddingLeft: '1rem', fontSize: '12px' }}>
                                               {(schedule.choose_options || []).map(opt => (
                                                   <li key={opt.id} style={{ marginBottom: '4px' }}>
-                                                      <b>{opt.name}</b>: {opt.sun_event ? `${opt.sun_event} (${opt.sun_offset || '0m'})` : opt.start_time}
+                                                      <b>{opt.name}</b>: {opt.sun_event ? `${opt.sun_event} (${opt.sun_offset || '0m'})` : opt.start_time || '⚡ Event Only'}
                                                       {opt.service ? ` → [Action: ${opt.service}]` : ''}
                                                       {opt.enable_otherwise ? ` → Fallback ${opt.otherwise_time}` : ''}
                                                       {` (${opt.entities?.length || 0} entities)`}
@@ -274,7 +364,6 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
                               </FlexItem>
                           )}
                           
-                          {/* Live Safety Guard Status Badge */}
                           {guardCount > 0 && (
                               <FlexItem>
                                   {blockedGuards.length > 0 ? (
@@ -319,24 +408,48 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
           
           <CardBody style={{ fontSize: 'var(--pf-v5-global--FontSize--sm)' }}>
               <Grid hasGutter>
-                  
-                  {isChooseMode && (
-                      <GridItem span={6}>
-                          <InfoStack icon={<ClockIcon />} label="Next Action">
-                              <span style={{ fontWeight: 'bold' }}>{timeRemaining}</span>
-                          </InfoStack>
-                      </GridItem>
+                  {isDynamicMode && (
+                      <>
+                          <GridItem span={6}>
+                              <InfoStack icon={<ClockIcon />} label="Next Check">
+                                  <Tooltip content={dynStatus?.detail || 'Adaptive periodic evaluation'}>
+                                      <span style={{ fontWeight: 'bold' }}>{timeRemaining}</span>
+                                  </Tooltip>
+                              </InfoStack>
+                          </GridItem>
+                          <GridItem span={6}>
+                              <InfoStack icon={<BoltIcon />} label="Live Target">
+                                  <span style={{ fontWeight: 'bold', ...truncateStyle }}>
+                                      {dynStatus?.target_display || (dynStatus?.status ? dynStatus.status.toUpperCase() : 'Standby')}
+                                  </span>
+                              </InfoStack>
+                          </GridItem>
+                          {adaptivePlainSummary && (
+                              <GridItem span={12}>
+                                  <div style={{ fontSize: '11px', color: 'var(--pf-v5-global--Color--200)', ...truncateStyle }} title={adaptivePlainSummary}>
+                                      {adaptivePlainSummary}
+                                  </div>
+                              </GridItem>
+                          )}
+                      </>
                   )}
 
                   {isChooseMode && (
-                      <GridItem span={6}>
-                          <InfoStack icon={<PowerOffIcon />} label="End Action">
-                              <span style={truncateStyle}>{endTimeInfo || 'None'}</span>
-                          </InfoStack>
-                      </GridItem>
+                      <>
+                          <GridItem span={6}>
+                              <InfoStack icon={<ClockIcon />} label="Next Action">
+                                  <span style={{ fontWeight: 'bold' }}>{timeRemaining}</span>
+                              </InfoStack>
+                          </GridItem>
+                          <GridItem span={6}>
+                              <InfoStack icon={<PowerOffIcon />} label="End Action">
+                                  <span style={truncateStyle}>{endTimeInfo || 'None'}</span>
+                              </InfoStack>
+                          </GridItem>
+                      </>
                   )}
 
-                  {!isChooseMode && isTimeTrigger && (
+                  {!isDynamicMode && !isChooseMode && isTimeTrigger && (
                       <GridItem span={6}>
                           <InfoStack icon={<ClockIcon />} label="Next Run">
                               <Tooltip content={`Scheduled for: ${startTimeInfo.display}`}>
@@ -346,7 +459,7 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
                       </GridItem>
                   )}
 
-                  {!isChooseMode && isEventTrigger && !isTimeTrigger && (
+                  {!isDynamicMode && !isChooseMode && isEventTrigger && !isTimeTrigger && (
                       <GridItem span={6}>
                           <InfoStack icon={<BoltIcon />} label="Event Trigger">
                               <span style={{ fontWeight: 'bold', ...truncateStyle }}>
@@ -356,7 +469,7 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
                       </GridItem>
                   )}
 
-                  {!isChooseMode && (
+                  {!isDynamicMode && !isChooseMode && (
                       <GridItem span={6}>
                           <InfoStack icon={<PowerOffIcon />} label="End Action">
                               <span style={truncateStyle}>{endTimeInfo || 'None'}</span>
@@ -364,7 +477,7 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
                       </GridItem>
                   )}
                   
-                  <GridItem span={6} className="pf-v5-u-mt-md"><InfoStack icon={<CogIcon />} label="Action">{actionSummary}</InfoStack></GridItem>
+                  <GridItem span={6} className="pf-v5-u-mt-md"><InfoStack icon={<CogIcon />} label={isDynamicMode ? 'Profile' : 'Action'}>{actionSummary}</InfoStack></GridItem>
                   <GridItem span={6} className="pf-v5-u-mt-md">
                       <InfoStack icon={<CubesIcon />} label="Entities">
                           {friendlyEntityNames.length > 1 ? (
@@ -425,11 +538,18 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
                         )}
                     >
                         <DropdownList>
-                            <DropdownItem key="run-start" onClick={() => onRunNow(schedule.id)}>Run Start Action</DropdownItem>
-                            {(schedule.enable_end_time || (schedule.auto_off_delay && schedule.auto_off_delay > 0) || (schedule.use_choose_mode && schedule.choose_options?.some(o => o.enable_end_time))) && (
+                            <DropdownItem key="run-start" onClick={() => onRunNow(schedule.id)}>
+                                {isDynamicMode ? '🎚️ Evaluate & Sync Now' : 'Run Start Action'}
+                            </DropdownItem>
+                            {hasManualOverride && onClearOverride && (
+                                <DropdownItem key="clear-override" onClick={() => onClearOverride(schedule.id)}>
+                                    🔓 Clear Manual Override
+                                </DropdownItem>
+                            )}
+                            {!isDynamicMode && (schedule.enable_end_time || (schedule.auto_off_delay && schedule.auto_off_delay > 0) || (schedule.use_choose_mode && schedule.choose_options?.some(o => o.enable_end_time))) && (
                                 <DropdownItem key="run-end" onClick={() => onRunEnd(schedule.id)}>Run End Action</DropdownItem>
                             )}
-                            {schedule.use_choose_mode && schedule.choose_options && schedule.choose_options.length > 0 && onRunBranch && (
+                            {isChooseMode && schedule.choose_options && schedule.choose_options.length > 0 && onRunBranch && (
                                 <>
                                     <Divider component="li" />
                                     {schedule.choose_options.map(opt => (

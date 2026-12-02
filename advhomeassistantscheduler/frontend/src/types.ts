@@ -91,11 +91,110 @@ export interface AiVisionConfig {
 export interface NotificationConfig {
     enabled: boolean;
     service: string;
+    services?: string[];
     title: string;
     message: string;
     image_entity?: string;
     click_url?: string;
+    tag?: string;
+    color?: string;
+    icon?: string;
+    persistent?: boolean;
+    interruption_level?: '' | 'passive' | 'active' | 'time-sensitive' | 'critical';
+    auto_clear_on_exit?: boolean;
+    repeat_enabled?: boolean;
+    repeat_interval_seconds?: number | string;
     custom_data_json?: string;
+}
+
+export type DynamicProfileType = 'solar_cover' | 'climate_adaptive' | 'proportional' | 'binary_hysteresis';
+
+export interface HysteresisRuleItem {
+    id: string;
+    entity_id: string;
+    fallback_entity_id?: string;
+    direction: 'above' | 'below';
+    start_threshold: number | string;
+    stop_threshold: number | string;
+}
+
+export interface DynamicControlConfig {
+    profile: DynamicProfileType;
+    poll_interval_seconds?: number | string;
+    active_only_daylight?: boolean;
+    active_start_time?: string;
+    active_end_time?: string;
+
+    // Layer 1: Force Pause
+    pause_entity?: string;
+    pause_state?: string;
+
+    // Layer 3: Manual Override Protection
+    manual_override_enabled?: boolean;
+    drive_time_seconds?: number | string;
+    manual_override_minutes?: number | string;
+    manual_override_reset_time?: string;
+
+    // Layer 4: Alarm, Resident Sleep & Presence
+    enable_alarm_control?: boolean;
+    alarm_entity?: string;
+    alarm_required_state?: string;
+    resident_sensor?: string;
+    resident_sleep_state?: string;
+    resident_sleep_position?: number | string;
+    presence_entities?: string[];
+
+    // Layer 5: Universal Hysteresis + Stability Debounce + Forecast Pre-Emptive Boost
+    hysteresis_rules?: HysteresisRuleItem[];
+    start_wait_seconds?: number | string;
+    stop_wait_seconds?: number | string;
+    movement_threshold?: number | string;
+    forecast_boost_enabled?: boolean;
+    forecast_entity_id?: string;
+    forecast_threshold?: number | string;
+    forecast_target_entity_id?: string;
+    forecast_threshold_offset?: number | string;
+
+    // Profile 1: Solar Cover Tracking / Shading
+    window_azimuth?: number | string;
+    fov_left?: number | string;
+    fov_right?: number | string;
+    min_sun_elevation?: number | string;
+    max_sun_elevation?: number | string;
+    window_size?: 'small' | 'medium' | 'large';
+    shading_mode?: 'proportional' | 'fixed';
+    fixed_shading_position?: number | string;
+    min_shading_position?: number | string;
+    open_position?: number | string;
+    calibration_interval_min?: number | string;
+    calibration_timeout_sec?: number | string;
+    virtual_position_helper?: string;
+
+    // Profile 2: Adaptive Climate (AHC V5 Style)
+    comfort_temp?: number | string;
+    eco_temp?: number | string;
+    away_offset?: number | string;
+    hvac_mode?: string;
+    outside_temp_sensor?: string;
+    outside_temp_threshold?: number | string;
+    turn_off_outside_threshold?: boolean;
+
+    // Profile 3: Proportional Sensor Scaling
+    source_entity?: string;
+    input_min?: number | string;
+    input_max?: number | string;
+    output_min?: number | string;
+    output_max?: number | string;
+    invert_output?: boolean;
+    idle_output_value?: number | string;
+}
+
+export interface DynamicRuntimeStatus {
+    status: 'idle' | 'tracking' | 'paused' | 'manual_override' | 'guard_blocked' | 'resident_asleep';
+    target_display?: string;
+    detail?: string;
+    override_expires_utc?: string | null;
+    override_count?: number;
 }
 
 export interface DeviceTriggerItem {
@@ -149,6 +248,11 @@ export interface EntityGuardItem {
     operator: '==' | '!=' | '<' | '>';
     allowed_state: string;
     scope: 'start' | 'end' | 'both';
+    ventilation_position?: number | string;
+    wind_sensor?: string;
+    wind_fallback_sensor?: string;
+    max_wind_speed?: number | string;
+    high_wind_position?: number | string;
 }
 
 export interface CalendarRuleItem {
@@ -177,31 +281,25 @@ export interface ChooseOptionItem {
     solar_elevation?: number | string;
     entities: string[];
 
-    // Action Overrides
     service?: string;
     end_service?: string;
 
-    // Conditions
     condition_rules?: ConditionRuleItem[];
     condition_logic?: 'or' | 'and';
     condition_template?: string;
 
-    // Workday Rules
     enable_condition_workday?: boolean;
     workday_rule_workdays?: boolean;
     workday_rule_weekends?: boolean;
     workday_rule_holidays?: boolean;
     workday_sensor?: string;
 
-    // Calendar Restrictions
     calendar_rules?: CalendarRuleItem[];
     calendar_logic?: 'or' | 'and';
 
-    // Otherwise Fallback
     enable_otherwise?: boolean;
     otherwise_time?: string;
 
-    // Per-option End Action
     enable_end_time?: boolean;
     end_time?: string;
     end_time_trigger?: 'fixed' | 'sun' | '';
@@ -217,7 +315,6 @@ export interface Schedule {
     cooldown_seconds?: number;
     silent_log?: boolean;
     
-    // State Verification & Retry on missed commands
     enable_retry?: boolean;
     retry_attempts?: number;
     retry_delay?: number;
@@ -233,6 +330,10 @@ export interface Schedule {
 
     use_choose_mode?: boolean;
     choose_options?: ChooseOptionItem[];
+
+    use_dynamic_mode?: boolean;
+    dynamic_config?: DynamicControlConfig;
+    dynamic_status?: DynamicRuntimeStatus;
     
     boot_catchup_enabled?: boolean;
     solar_elevation?: number;
@@ -270,7 +371,6 @@ export interface Schedule {
 
     days: string;
     
-    // Conditions
     condition?: string;
     condition_rules?: ConditionRuleItem[];
     condition_logic?: 'or' | 'and';
@@ -315,7 +415,6 @@ export interface ScheduleFormData {
     cooldown_seconds: number | string;
     silent_log: boolean;
     
-    // State Verification & Retry on missed commands
     enable_retry: boolean;
     retry_attempts: number | string;
     retry_delay: number | string;
@@ -331,6 +430,9 @@ export interface ScheduleFormData {
 
     use_choose_mode: boolean;
     choose_options: ChooseOptionItem[];
+
+    use_dynamic_mode: boolean;
+    dynamic_config: DynamicControlConfig;
     
     boot_catchup_enabled: boolean;
     solar_elevation: number | string;
@@ -467,6 +569,7 @@ export const DOMAIN_SERVICES: Record<string, DomainServiceInfo> = {
             { value: 'homeassistant.update_entity', label: 'Update Entity / Poll Data (homeassistant.update_entity)' },
             { value: 'zwave_js.refresh_value', label: 'Z-Wave JS: Refresh Value (zwave_js.refresh_value)' },
             { value: 'zwave_js.ping', label: 'Z-Wave JS: Ping Node (zwave_js.ping)' },
+            { value: 'mqtt.publish', label: 'MQTT: Publish Message (mqtt.publish)' },
             { value: 'homeassistant.turn_on', label: 'Generic Turn On (homeassistant.turn_on)' },
             { value: 'homeassistant.turn_off', label: 'Generic Turn Off (homeassistant.turn_off)' },
             { value: 'homeassistant.toggle', label: 'Generic Toggle (homeassistant.toggle)' },

@@ -14,6 +14,7 @@ interface ScheduleListProps {
   onRunNow: (id: string) => void;
   onRunEnd: (id: string) => void;
   onRunBranch?: (id: string, branchId: string) => void;
+  onClearOverride?: (id: string) => void;
   onEdit: (schedule: Schedule) => void;
   onDelete: (id: string) => void;
   onToggle: (id: string, currentEnabledState: boolean) => void;

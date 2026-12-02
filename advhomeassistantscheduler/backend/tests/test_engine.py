@@ -1,0 +1,287 @@
+import json
+import os
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from datetime import datetime, timezone
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+HAS_FLASK = True
+try:
+    import flask  # noqa: F401
+except ImportError:
+    HAS_FLASK = False
+    # Lightweight stubs so pure-engine tests can run outside the add-on container
+    flask_stub = types.ModuleType("flask")
+
+    class _DummyFlask:
+        def __init__(self, *a, **kw):
+            pass
+
+        def before_request(self, fn):
+            return fn
+
+        def route(self, *a, **kw):
+            return lambda fn: fn
+
+    flask_stub.Flask = _DummyFlask
+    flask_stub.jsonify = lambda x: x
+    flask_stub.request = types.SimpleNamespace(remote_addr="127.0.0.1", method="GET", path="/")
+    flask_stub.send_from_directory = lambda *a, **kw: None
+    flask_stub.abort = lambda code: (_ for _ in ()).throw(RuntimeError(code))
+    flask_stub.Response = object
+    sys.modules["flask"] = flask_stub
+
+for mod_name in ("waitress", "websocket"):
+    try:
+        __import__(mod_name)
+    except ImportError:
+        stub = types.ModuleType(mod_name)
+        if mod_name == "waitress":
+            stub.serve = lambda *a, **kw: None
+        sys.modules[mod_name] = stub
+
+try:
+    import requests  # noqa: F401
+except ImportError:
+    req_stub = types.ModuleType("requests")
+    req_stub.RequestException = Exception
+
+    class _DummySession:
+        def __init__(self):
+            self.headers = {}
+
+        def mount(self, *a, **kw):
+            pass
+
+    req_stub.Session = _DummySession
+    adapters_stub = types.ModuleType("requests.adapters")
+    adapters_stub.HTTPAdapter = lambda *a, **kw: object()
+    sys.modules["requests"] = req_stub
+    sys.modules["requests.adapters"] = adapters_stub
+
+import main  # noqa: E402
+
+
+class TestValidationAndStorage(unittest.TestCase):
+    def test_valid_schedule_ids(self):
+        self.assertTrue(main.is_valid_schedule_id("bmw-ev-smart-night-charging-auto-shutoff"))
+        self.assertTrue(main.is_valid_schedule_id("office_cover_2"))
+        self.assertTrue(main.is_valid_schedule_id("sched.v1"))
+
+    def test_invalid_schedule_ids_rejected(self):
+        for bad in ("", None, "../secret", "..", "a/b", "a\\b", ".hidden", "foo..bar", "has space"):
+            self.assertFalse(main.is_valid_schedule_id(bad), f"Expected invalid: {bad!r}")
+
+    def test_atomic_write_json_concurrent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "state.json")
+            errors = []
+
+            def writer(idx):
+                try:
+                    for i in range(15):
+                        main.atomic_write_json(target, {"worker": idx, "iter": i}, indent=2)
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+            self.assertEqual(errors, [])
+            with open(target, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertIn("worker", data)
+            leftovers = [name for name in os.listdir(tmpdir) if name.startswith(".tmp_")]
+            self.assertEqual(leftovers, [])
+
+
+class TestRuleEvaluators(unittest.TestCase):
+    def test_numeric_operator_valid(self):
+        self.assertTrue(main.evaluate_numeric_operator("<", "1.2", "1.4"))
+        self.assertFalse(main.evaluate_numeric_operator("<", "1.5", "1.4"))
+        self.assertTrue(main.evaluate_numeric_operator(">", "23.5 C", "20"))
+        self.assertTrue(main.evaluate_numeric_operator("<", "-5.2", "-1.0"))
+
+    def test_numeric_operator_non_numeric_returns_false(self):
+        self.assertFalse(main.evaluate_numeric_operator("<", "unavailable", "1.4"))
+        self.assertFalse(main.evaluate_numeric_operator(">", "unknown", "unknown"))
+        self.assertFalse(main.evaluate_numeric_operator("<", "", ""))
+
+    def test_rule_eval_and_edge_trigger(self):
+        rule = {"operator": "<", "to_state": "1.4"}
+        self.assertTrue(main.is_rule_edge_trigger(rule, "2.5", "1.1"))
+        self.assertFalse(main.is_rule_edge_trigger(rule, "1.2", "1.0"))
+        self.assertFalse(main.is_rule_edge_trigger(rule, "unavailable", "2.0"))
+
+        eq_rule = {"operator": "==", "from_state": "off", "to_state": "on"}
+        self.assertTrue(main.is_rule_edge_trigger(eq_rule, "off", "on"))
+        self.assertFalse(main.is_rule_edge_trigger(eq_rule, "unavailable", "on"))
+
+
+class TestTimeAndSolarMath(unittest.TestCase):
+    def test_overnight_range(self):
+        self.assertTrue(main.is_overnight_range("21:00", "07:00"))
+        self.assertTrue(main.is_overnight_range("23:00", "23:00"))
+        self.assertFalse(main.is_overnight_range("07:00", "21:00"))
+
+    def test_time_within_window(self):
+        dt_late = datetime(2026, 12, 2, 22, 30)
+        dt_early = datetime(2026, 12, 2, 6, 15)
+        dt_mid = datetime(2026, 12, 2, 12, 0)
+        self.assertTrue(main.is_time_within_window(dt_late, "21:00", "07:00"))
+        self.assertTrue(main.is_time_within_window(dt_early, "21:00", "07:00"))
+        self.assertFalse(main.is_time_within_window(dt_mid, "21:00", "07:00"))
+        self.assertTrue(main.is_time_within_window(dt_mid, "08:00", "17:00"))
+
+    def test_solar_elevation_crossing(self):
+        self.assertTrue(main.check_solar_elevation_crossing(-7.0, -5.5, True, True, -6.0, "sunrise"))
+        self.assertFalse(main.check_solar_elevation_crossing(-5.0, -7.0, False, False, -6.0, "sunrise"))
+        self.assertTrue(main.check_solar_elevation_crossing(-5.0, -6.5, False, False, -6.0, "sunset"))
+        self.assertFalse(main.check_solar_elevation_crossing(-7.0, -5.0, True, True, -6.0, "sunset"))
+
+    def test_choose_triggers_carry_explicit_opt_id(self):
+        sched = {
+            "id": "test-choose",
+            "name": "Test Choose",
+            "use_choose_mode": True,
+            "choose_options": [
+                {"id": "opt_short", "name": "Night", "start_time": "21:00", "entities": ["switch.a"]},
+                {"id": "opt_long", "name": "Night Charging", "start_time": "22:00", "entities": ["switch.b"]},
+            ],
+        }
+        target_local = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc).astimezone()
+        trigs = main.find_triggers_for_schedule(sched, target_local, {})
+        self.assertEqual(len(trigs), 2)
+        self.assertEqual(trigs[0][7], "opt_short")
+        self.assertEqual(trigs[1][7], "opt_long")
+
+
+class TestForecastBoost(unittest.TestCase):
+    def test_forecast_boost_active_and_inactive(self):
+        import dynamic_engine
+        orig = dynamic_engine.get_entity_float
+        try:
+            # Sunny day: 30.3 kWh >= 22 -> boost active (-2.5)
+            dynamic_engine.get_entity_float = lambda eid, default=None: 30.3 if "solcast" in eid else default
+            offset, target = dynamic_engine.resolve_forecast_boost({
+                "forecast_boost_enabled": True,
+                "forecast_entity_id": "sensor.solcast_pv_forecast_forecast_today",
+                "forecast_threshold": 22,
+                "forecast_threshold_offset": -2.5,
+            })
+            self.assertEqual(offset, -2.5)
+            self.assertEqual(target, "")
+
+            # Cloudy day: 14.0 kWh < 22 -> boost inactive (0.0)
+            dynamic_engine.get_entity_float = lambda eid, default=None: 14.0 if "solcast" in eid else default
+            offset2, _ = dynamic_engine.resolve_forecast_boost({
+                "forecast_boost_enabled": True,
+                "forecast_entity_id": "sensor.solcast_pv_forecast_forecast_today",
+                "forecast_threshold": 22,
+                "forecast_threshold_offset": -2.5,
+            })
+            self.assertEqual(offset2, 0.0)
+        finally:
+            dynamic_engine.get_entity_float = orig
+
+
+class TestWindAwareGuard(unittest.TestCase):
+    def test_light_wind_uses_ventilation_floor(self):
+        import dynamic_engine
+        orig = dynamic_engine.get_entity_float
+        try:
+            dynamic_engine.get_entity_float = lambda eid, default=None: 12.0 if "wunderground" in eid else default
+            guard = {
+                "ventilation_position": 30,
+                "wind_sensor": "sensor.wunderground_wind_gust",
+                "wind_fallback_sensor": "sensor.lyall_bay_wind_gust",
+                "max_wind_speed": 20,
+                "high_wind_position": 100,
+            }
+            res = dynamic_engine.resolve_guard_ventilation(
+                guard, "cover.master_cover_2", "binary_sensor.master_room_master_window_2", "on", "==", "off"
+            )
+            self.assertEqual(res["mode"], "floor")
+            self.assertEqual(res["position"], 30.0)
+        finally:
+            dynamic_engine.get_entity_float = orig
+
+    def test_high_wind_retracts_cover_to_safe_position(self):
+        import dynamic_engine
+        orig = dynamic_engine.get_entity_float
+        try:
+            dynamic_engine.get_entity_float = lambda eid, default=None: 35.0 if "wunderground" in eid else default
+            guard = {
+                "ventilation_position": 30,
+                "wind_sensor": "sensor.wunderground_wind_gust",
+                "max_wind_speed": 20,
+                "high_wind_position": 100,
+            }
+            res = dynamic_engine.resolve_guard_ventilation(
+                guard, "cover.anya_cover", "binary_sensor.anya_room_anya_window", "on", "==", "off"
+            )
+            self.assertEqual(res["mode"], "hold")
+            self.assertEqual(res["position"], 100.0)
+        finally:
+            dynamic_engine.get_entity_float = orig
+
+    def test_fallback_wind_and_unavailable_failsafe(self):
+        import dynamic_engine
+        orig = dynamic_engine.get_entity_float
+        try:
+            # Primary unavailable, fallback light -> floor 30%
+            dynamic_engine.get_entity_float = lambda eid, default=None: 15.0 if "lyall_bay" in eid else None
+            guard = {
+                "ventilation_position": 30,
+                "wind_sensor": "sensor.wunderground_wind_gust",
+                "wind_fallback_sensor": "sensor.lyall_bay_wind_gust",
+                "max_wind_speed": 20,
+            }
+            res = dynamic_engine.resolve_guard_ventilation(
+                guard, "cover.hana_cover", "binary_sensor.hana_room_hana_window", "on", "==", "off"
+            )
+            self.assertEqual(res["mode"], "floor")
+            self.assertEqual(res["position"], 30.0)
+
+            # Both unavailable -> fail-safe retract 100%
+            dynamic_engine.get_entity_float = lambda eid, default=None: None
+            res2 = dynamic_engine.resolve_guard_ventilation(
+                guard, "cover.hana_cover", "binary_sensor.hana_room_hana_window", "on", "==", "off"
+            )
+            self.assertEqual(res2["mode"], "hold")
+            self.assertEqual(res2["position"], 100.0)
+        finally:
+            dynamic_engine.get_entity_float = orig
+
+
+@unittest.skipUnless(HAS_FLASK, "Flask not installed in local host Python")
+class TestSecurityGuards(unittest.TestCase):
+    def test_ingress_network_guard(self):
+        client = main.app.test_client()
+        # Localhost allowed
+        resp = client.get("/api/logs", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(resp.status_code, 200)
+        # HA Ingress IP allowed
+        resp = client.get("/api/logs", environ_base={"REMOTE_ADDR": "172.30.32.2"})
+        self.assertEqual(resp.status_code, 200)
+        # External LAN IP blocked
+        resp = client.get("/api/logs", environ_base={"REMOTE_ADDR": "192.168.1.99"})
+        self.assertEqual(resp.status_code, 403)
+
+    def test_invalid_schedule_id_route_rejected(self):
+        client = main.app.test_client()
+        resp = client.delete("/api/schedules/..bad", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(resp.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,8 +11,12 @@ import {
     PlusCircleIcon, TimesIcon, CodeBranchIcon, FilterIcon, ClockIcon, BoltIcon
 } from '@patternfly/react-icons';
 
-import { ScheduleFormData, ChooseOptionItem, CalendarRuleItem, ConditionRuleItem, DeviceTriggerItem, Entity, HaServicesCatalog, DOMAIN_SERVICES } from '../../types';
+import {
+    ScheduleFormData, ChooseOptionItem, CalendarRuleItem, ConditionRuleItem,
+    DeviceTriggerItem, Entity, HaServicesCatalog, DOMAIN_SERVICES
+} from '../../types';
 import SearchableEntitySelect from '../SearchableEntitySelect';
+import DynamicControlPanel from './DynamicControlPanel';
 
 const formatNumberValue = (val: string | number | undefined | null): number | "" => {
     if (val === undefined || val === null || val === '') return "";
@@ -103,12 +107,18 @@ export const TimeTab: React.FC<TimeTabProps> = ({
 
     const uniqueSelectedEntities = useMemo(() => Array.from(new Set(formData.entities || [])), [formData.entities]);
 
+    const binarySensors = useMemo(() => (allEntities || []).filter(e => e.entity_id.startsWith('binary_sensor.')), [allEntities]);
+
     const domainServices = useMemo(() => {
         if (haServicesCatalog?.domains && haServicesCatalog.domains[formData.domain]) {
             return haServicesCatalog.domains[formData.domain];
         }
         return DOMAIN_SERVICES[formData.domain]?.services || [];
     }, [haServicesCatalog, formData.domain]);
+
+    const isStandardMode = !formData.use_choose_mode && !formData.use_dynamic_mode;
+    const isChooseMode = !!formData.use_choose_mode && !formData.use_dynamic_mode;
+    const isDynamicMode = !!formData.use_dynamic_mode;
 
     // --- CHOOSE MODE BRANCH HELPERS ---
     const addChooseOption = () => {
@@ -138,6 +148,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
             workday_rule_workdays: true,
             workday_rule_weekends: true,
             workday_rule_holidays: true,
+            workday_sensor: '',
             enable_otherwise: false,
             otherwise_time: '08:30'
         };
@@ -167,7 +178,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
         handleSelectChange(opts, 'choose_options');
     };
 
-    // Index-based condition updates: immune to missing or undefined id fields
     const addBranchCondition = (optId: string, type: 'entity' | 'time_window' = 'entity') => {
         const opts = (formData.choose_options || []).map(opt => {
             if (opt.id === optId) {
@@ -238,7 +248,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
         handleSelectChange(opts, 'choose_options');
     };
 
-    // --- STANDARD MODE CONDITIONS HELPERS (Index-based) ---
+    // --- STANDARD MODE CONDITIONS HELPERS ---
     const addStandardCondition = (type: 'entity' | 'time_window' = 'entity') => {
         const current = formData.condition_rules || [];
         const newRule: ConditionRuleItem = type === 'time_window'
@@ -257,7 +267,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
         handleSelectChange(updated, 'condition_rules');
     };
 
-    // --- DEVICE TRIGGERS HELPERS (Index-based) ---
+    // --- DEVICE TRIGGERS HELPERS ---
     const addDeviceTrigger = () => {
         const trigs = formData.device_triggers || [];
         const newTrig: DeviceTriggerItem = { id: `dev_trig_${Date.now()}`, entity_id: '', operator: '==', to_state: 'on', from_state: '', duration_seconds: 0, entities: [] };
@@ -274,7 +284,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
         handleSelectChange(trigs, 'device_triggers');
     };
 
-    // --- GLOBAL CALENDAR HELPERS (Index-based) ---
+    // --- GLOBAL CALENDAR HELPERS ---
     const addCalendarRule = () => {
         const rules = formData.calendar_rules || [];
         const newRule: CalendarRuleItem = { id: `cal_${Date.now()}`, entity_id: formData.calendar_entity || '', target_state: 'on' };
@@ -295,115 +305,115 @@ export const TimeTab: React.FC<TimeTabProps> = ({
         <div className="pf-v5-u-p-lg">
             <Form>
                 <Grid hasGutter md={6}>
-                    {/* Execution Strategy: Standard vs Choose Mode */}
+                    {/* Compact Schedule Type Summary Banner (changed on Tab 1) */}
                     <GridItem span={12}>
-                        <Card isFlat style={{ border: '1px solid var(--pf-v5-global--BorderColor--100)', backgroundColor: '#1E1E1E' }}>
-                            <CardHeader>
-                                <Flex justifyContent={{ default: 'justifyContentSpaceBetween' }} alignItems={{ default: 'alignItemsCenter' }}>
+                        <Flex
+                            justifyContent={{ default: 'justifyContentSpaceBetween' }}
+                            alignItems={{ default: 'alignItemsCenter' }}
+                            style={{ padding: '0.5rem 0.85rem', borderRadius: '6px', backgroundColor: '#1E293B', border: '1px solid var(--pf-v5-global--BorderColor--100)' }}
+                        >
+                            <FlexItem>
+                                <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsSm' }}>
+                                    <FlexItem><CodeBranchIcon style={{ color: '#38BDF8' }} /></FlexItem>
                                     <FlexItem>
-                                        <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsSm' }}>
-                                            <FlexItem><CodeBranchIcon style={{ color: '#38BDF8' }} /></FlexItem>
-                                            <FlexItem><b>Execution Strategy</b></FlexItem>
-                                        </Flex>
+                                        <span style={{ fontSize: '13px' }}>
+                                            Schedule Type:{' '}
+                                            <b>
+                                                {isDynamicMode ? '🎚️ Adaptive' : isChooseMode ? '🔀 Multi-Branch' : '🕒 Standard'}
+                                            </b>
+                                        </span>
                                     </FlexItem>
                                 </Flex>
-                            </CardHeader>
-                            <CardBody>
-                                <Flex spaceItems={{ default: 'spaceItemsLg' }}>
-                                    <FlexItem>
-                                        <Radio
-                                            id="strategy-standard"
-                                            name="use_choose_mode"
-                                            label="Standard Single Action Window"
-                                            isChecked={!formData.use_choose_mode}
-                                            onChange={() => handleSelectChange(false, 'use_choose_mode')}
-                                            description="Applies to all selected entities using standard triggers, repeat days, and times."
-                                        />
-                                    </FlexItem>
-                                    <FlexItem>
-                                        <Radio
-                                            id="strategy-choose"
-                                            name="use_choose_mode"
-                                            label="🔀 Multi-Condition Choose Mode (If / Else-If Rules)"
-                                            isChecked={!!formData.use_choose_mode}
-                                            onChange={() => {
-                                                handleSelectChange(true, 'use_choose_mode');
-                                                if (!formData.choose_options || formData.choose_options.length === 0) {
-                                                    addChooseOption();
-                                                }
-                                            }}
-                                            description="Run different entities or services (e.g. Heat ON vs Heat OFF) with independent visual sensor rules, time windows, and templates."
-                                        />
-                                    </FlexItem>
-                                </Flex>
-                            </CardBody>
-                        </Card>
+                            </FlexItem>
+                            <FlexItem>
+                                <Button variant="link" isInline onClick={onPrevious} style={{ fontSize: '12px' }}>
+                                    Change on Tab 1
+                                </Button>
+                            </FlexItem>
+                        </Flex>
                     </GridItem>
 
-                    {/* --- UNIFIED ACTIVE TRIGGERS BAR --- */}
-                    <GridItem span={12}>
-                        <FormGroup label="Active Trigger Listeners (Select what wakes this schedule up)" fieldId="active-triggers-group">
-                            <Flex spaceItems={{ default: 'spaceItemsLg' }} flexWrap={{ default: 'wrap' }}>
-                                {!formData.use_choose_mode && (
-                                    <>
-                                        <FlexItem>
-                                            <Checkbox
-                                                id="trigger-time-active"
-                                                name="trigger_time_active"
-                                                label="🕒 Specific Time Range"
-                                                isChecked={formData.trigger_time_active}
-                                                onChange={(_e, val) => handleSelectChange(val, 'trigger_time_active')}
-                                            />
-                                        </FlexItem>
-                                        <FlexItem>
-                                            <Checkbox
-                                                id="trigger-sun-active"
-                                                name="trigger_sun_active"
-                                                label="☀️ Sun Event (Sunrise / Sunset / Angle)"
-                                                isChecked={formData.trigger_sun_active}
-                                                onChange={(_e, val) => handleSelectChange(val, 'trigger_sun_active')}
-                                            />
-                                        </FlexItem>
-                                    </>
-                                )}
-                                <FlexItem>
-                                    <Checkbox
-                                        id="trigger-device-active"
-                                        name="trigger_device_active"
-                                        label="⚡ Device State / Sensor Triggers"
-                                        isChecked={formData.trigger_device_active}
-                                        onChange={(_e, val) => handleSelectChange(val, 'trigger_device_active')}
-                                    />
-                                </FlexItem>
-                                <FlexItem>
-                                    <Checkbox
-                                        id="trigger-custom-active"
-                                        name="trigger_custom_active"
-                                        label="📡 Custom HA Event (e.g. tag_scanned, zha_event)"
-                                        isChecked={formData.trigger_custom_active}
-                                        onChange={(_e, val) => handleSelectChange(val, 'trigger_custom_active')}
-                                    />
-                                </FlexItem>
-                                {!formData.use_choose_mode && (
+                    {/* --- STRATEGY 3: DYNAMIC / ADAPTIVE CONTROL PANEL --- */}
+                    {isDynamicMode && (
+                        <GridItem span={12}>
+                            <DynamicControlPanel
+                                config={formData.dynamic_config}
+                                domain={formData.domain}
+                                endService={formData.end_service}
+                                onChange={(nextCfg) => handleSelectChange(nextCfg, 'dynamic_config')}
+                                onEndServiceChange={(val) => handleSelectChange(val, 'end_service')}
+                                allEntities={allEntities}
+                                haServicesCatalog={haServicesCatalog}
+                            />
+                        </GridItem>
+                    )}
+
+                    {/* --- UNIFIED ACTIVE TRIGGERS BAR (Standard & Choose Modes) --- */}
+                    {!isDynamicMode && (
+                        <GridItem span={12}>
+                            <FormGroup label="Active Trigger Listeners (Select what wakes this schedule up)" fieldId="active-triggers-group">
+                                <Flex spaceItems={{ default: 'spaceItemsLg' }} flexWrap={{ default: 'wrap' }}>
+                                    {isStandardMode && (
+                                        <>
+                                            <FlexItem>
+                                                <Checkbox
+                                                    id="trigger-time-active"
+                                                    name="trigger_time_active"
+                                                    label="🕒 Specific Time Range"
+                                                    isChecked={formData.trigger_time_active}
+                                                    onChange={(_e, val) => handleSelectChange(val, 'trigger_time_active')}
+                                                />
+                                            </FlexItem>
+                                            <FlexItem>
+                                                <Checkbox
+                                                    id="trigger-sun-active"
+                                                    name="trigger_sun_active"
+                                                    label="☀️ Sun Event (Sunrise / Sunset / Angle)"
+                                                    isChecked={formData.trigger_sun_active}
+                                                    onChange={(_e, val) => handleSelectChange(val, 'trigger_sun_active')}
+                                                />
+                                            </FlexItem>
+                                        </>
+                                    )}
                                     <FlexItem>
                                         <Checkbox
-                                            id="trigger-interval-active"
-                                            name="trigger_interval_active"
-                                            label="⏱️ Polling Interval (/30s)"
-                                            isChecked={formData.trigger_interval_active}
-                                            onChange={(_e, val) => handleSelectChange(val, 'trigger_interval_active')}
+                                            id="trigger-device-active"
+                                            name="trigger_device_active"
+                                            label="⚡ Device State / Sensor Triggers"
+                                            isChecked={formData.trigger_device_active}
+                                            onChange={(_e, val) => handleSelectChange(val, 'trigger_device_active')}
                                         />
                                     </FlexItem>
+                                    <FlexItem>
+                                        <Checkbox
+                                            id="trigger-custom-active"
+                                            name="trigger_custom_active"
+                                            label="📡 Custom HA Event (e.g. homeassistant_start, zha_event)"
+                                            isChecked={formData.trigger_custom_active}
+                                            onChange={(_e, val) => handleSelectChange(val, 'trigger_custom_active')}
+                                        />
+                                    </FlexItem>
+                                    {isStandardMode && (
+                                        <FlexItem>
+                                            <Checkbox
+                                                id="trigger-interval-active"
+                                                name="trigger_interval_active"
+                                                label="⏱️ Polling Interval (/30s)"
+                                                isChecked={formData.trigger_interval_active}
+                                                onChange={(_e, val) => handleSelectChange(val, 'trigger_interval_active')}
+                                            />
+                                        </FlexItem>
+                                    )}
+                                </Flex>
+                                {errors.triggers && (
+                                    <FormHelperText><HelperText><HelperTextItem variant="error">{errors.triggers}</HelperTextItem></HelperText></FormHelperText>
                                 )}
-                            </Flex>
-                            {errors.triggers && (
-                                <FormHelperText><HelperText><HelperTextItem variant="error">{errors.triggers}</HelperTextItem></HelperText></FormHelperText>
-                            )}
-                        </FormGroup>
-                    </GridItem>
+                            </FormGroup>
+                        </GridItem>
+                    )}
 
                     {/* Standard Mode Time Picker */}
-                    {!formData.use_choose_mode && formData.trigger_time_active && (
+                    {isStandardMode && formData.trigger_time_active && (
                         <GridItem span={12} lg={6}>
                             <FormGroup label="Primary Start Time" isRequired fieldId="start-time-picker">
                                 <TimePicker
@@ -417,7 +427,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                     )}
 
                     {/* Standard Mode Sun Event & Solar Elevation Picker */}
-                    {!formData.use_choose_mode && formData.trigger_sun_active && (
+                    {isStandardMode && formData.trigger_sun_active && (
                         <GridItem span={12}>
                             <Card isFlat style={{ border: '1px solid var(--pf-v5-global--BorderColor--100)', backgroundColor: '#1E1E1E' }}>
                                 <CardHeader><b>☀️ Sun Event & Solar Elevation Configuration</b></CardHeader>
@@ -487,7 +497,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                     )}
 
                     {/* Standard Mode Polling Interval */}
-                    {!formData.use_choose_mode && formData.trigger_interval_active && (
+                    {isStandardMode && formData.trigger_interval_active && (
                         <GridItem span={12}>
                             <Card isFlat style={{ border: '1px solid var(--pf-v5-global--BorderColor--100)' }}>
                                 <CardHeader><b>⏱️ Interval Polling Configuration</b></CardHeader>
@@ -510,7 +520,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                     )}
 
                     {/* Custom HA Event Trigger Block */}
-                    {formData.trigger_custom_active && (
+                    {!isDynamicMode && formData.trigger_custom_active && (
                         <GridItem span={12}>
                             <Card isFlat style={{ border: '1px solid var(--pf-v5-global--BorderColor--100)', backgroundColor: '#1E1E1E' }}>
                                 <CardHeader><b>📡 Custom Home Assistant Event Trigger</b></CardHeader>
@@ -523,11 +533,8 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                     name="event_type"
                                                     value={formData.event_type || ''}
                                                     onChange={(_e, val) => handleChange(val, _e as any)}
-                                                    placeholder="e.g. tag_scanned, zha_event, deconz_event"
+                                                    placeholder="e.g. homeassistant_start, tag_scanned, zha_event"
                                                 />
-                                                <FormHelperText>
-                                                    <HelperText><HelperTextItem>The event bus type name (view live in top menu &gt; HA Event Viewer).</HelperTextItem></HelperText>
-                                                </FormHelperText>
                                             </FormGroup>
                                         </GridItem>
                                         <GridItem span={12} lg={6}>
@@ -537,11 +544,8 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                     name="event_data_filter"
                                                     value={formData.event_data_filter || ''}
                                                     onChange={(_e, val) => handleChange(val, _e as any)}
-                                                    placeholder='e.g. {"command": "toggle"} or {"tag_id": "04-12-AB"}'
+                                                    placeholder='e.g. {"command": "toggle"}'
                                                 />
-                                                <FormHelperText>
-                                                    <HelperText><HelperTextItem>Optional JSON subset filter. Event must match these fields.</HelperTextItem></HelperText>
-                                                </FormHelperText>
                                             </FormGroup>
                                         </GridItem>
                                     </Grid>
@@ -550,8 +554,8 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                         </GridItem>
                     )}
 
-                    {/* --- DEVICE TRIGGERS BUILDER (Index-based) --- */}
-                    {formData.trigger_device_active && (
+                    {/* --- DEVICE TRIGGERS BUILDER (Now with nowrap alignment!) --- */}
+                    {!isDynamicMode && formData.trigger_device_active && (
                         <GridItem span={12}>
                             <Card isFlat style={{ border: '1px solid var(--pf-v5-global--BorderColor--100)', backgroundColor: '#1E1E1E' }}>
                                 <CardHeader>
@@ -576,7 +580,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                 <CardBody>
                                     {(formData.device_triggers || []).map((trig, tIdx) => (
                                         <Grid hasGutter md={6} key={trig.id || `dev_trig_${tIdx}`} className="pf-v5-u-mb-sm">
-                                            <GridItem span={12} lg={4}>
+                                            <GridItem span={12} lg={3}>
                                                 <FormGroup label={`Trigger Entity ${tIdx + 1}`} fieldId={`dev-trig-ent-${tIdx}`}>
                                                     <SearchableEntitySelect
                                                         value={trig.entity_id}
@@ -587,31 +591,41 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                 </FormGroup>
                                             </GridItem>
                                             <GridItem span={12} lg={2}>
+                                                <FormGroup label="From State (Opt)" fieldId={`dev-trig-from-${tIdx}`}>
+                                                    <TextInput
+                                                        id={`dev-trig-from-${tIdx}`}
+                                                        value={trig.from_state || ''}
+                                                        onChange={(_e, val) => updateDeviceTrigger(tIdx, 'from_state', val)}
+                                                        placeholder="Any (e.g. off)"
+                                                    />
+                                                </FormGroup>
+                                            </GridItem>
+                                            <GridItem span={12} lg={2}>
                                                 <FormGroup label="Condition" fieldId={`dev-trig-op-${tIdx}`}>
                                                     <FormSelect
                                                         value={trig.operator || '=='}
                                                         onChange={(_e, val) => updateDeviceTrigger(tIdx, 'operator', val)}
                                                     >
-                                                        <FormSelectOption value="==" label="Is Exactly (==)" />
-                                                        <FormSelectOption value="!=" label="Is Not (!=)" />
-                                                        <FormSelectOption value="<" label="Is Below (<)" />
-                                                        <FormSelectOption value=">" label="Is Above (>)" />
+                                                        <FormSelectOption value="==" label="Is (==)" />
+                                                        <FormSelectOption value="!=" label="Not (!=)" />
+                                                        <FormSelectOption value="<" label="Below (<)" />
+                                                        <FormSelectOption value=">" label="Above (>)" />
                                                     </FormSelect>
                                                 </FormGroup>
                                             </GridItem>
-                                            <GridItem span={12} lg={3}>
-                                                <FormGroup label="Target State / Value" fieldId={`dev-trig-val-${tIdx}`}>
+                                            <GridItem span={12} lg={2}>
+                                                <FormGroup label="To State / Value" fieldId={`dev-trig-val-${tIdx}`}>
                                                     <TextInput
                                                         id={`dev-trig-val-${tIdx}`}
                                                         value={trig.to_state}
                                                         onChange={(_e, val) => updateDeviceTrigger(tIdx, 'to_state', val)}
-                                                        placeholder="on, connected, 1.4"
+                                                        placeholder="on, Armed Away, 1.4"
                                                     />
                                                 </FormGroup>
                                             </GridItem>
                                             <GridItem span={12} lg={3}>
                                                 <FormGroup label="Hold For (Sec)" fieldId={`dev-trig-hold-${tIdx}`}>
-                                                    <Flex spaceItems={{ default: 'spaceItemsXs' }}>
+                                                    <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'nowrap' }} alignItems={{ default: 'alignItemsCenter' }}>
                                                         <FlexItem grow={{ default: 'grow' }}>
                                                             <NumberInput
                                                                 value={formatNumberValue(trig.duration_seconds || 0)}
@@ -641,8 +655,8 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                         </GridItem>
                     )}
 
-                    {/* --- STANDARD MODE CONDITIONS (Index-based) --- */}
-                    {!formData.use_choose_mode && (
+                    {/* --- EXECUTION CONDITIONS (Shared by Standard Mode & Dynamic Mode!) --- */}
+                    {!isChooseMode && (
                         <GridItem span={12}>
                             <Card isFlat style={{ border: '1px solid #38BDF8', backgroundColor: '#1E293B' }}>
                                 <CardHeader>
@@ -650,7 +664,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                         <FlexItem>
                                             <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsSm' }}>
                                                 <FlexItem><FilterIcon style={{ color: '#38BDF8' }} /></FlexItem>
-                                                <FlexItem><b>Execution Conditions (Gates)</b></FlexItem>
+                                                <FlexItem><b>Additional Execution Conditions (Optional Gates)</b></FlexItem>
                                             </Flex>
                                         </FlexItem>
                                         <FlexItem>
@@ -740,7 +754,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                     </GridItem>
                                                     <GridItem span={12} lg={2}>
                                                         <FormGroup label="Hold (Sec)" fieldId={`cond-hold-${cIdx}`}>
-                                                            <Flex spaceItems={{ default: 'spaceItemsXs' }}>
+                                                            <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'nowrap' }}>
                                                                 <FlexItem grow={{ default: 'grow' }}>
                                                                     <NumberInput
                                                                         value={formatNumberValue(cond.duration_seconds || 0)}
@@ -793,115 +807,153 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                         </GridItem>
                     )}
 
-                    {/* Standard Mode End Time Action */}
-                    {!formData.use_choose_mode && (
+                    {/* Standard Mode End Time Action & Auto-Off Delay */}
+                    {isStandardMode && (
                         <>
                             <GridItem span={12}><Divider className="pf-v5-u-my-xs" /></GridItem>
-                            <GridItem span={12}>
+                            <GridItem span={12} lg={6}>
                                 <Checkbox
                                     id="enable-end-time"
                                     name="enable_end_time"
-                                    label="🛑 Enable End Time Action (Turn Off / Close Cover)"
+                                    label="🛑 Enable Scheduled End Time Action (Turn Off / Close Cover)"
                                     isChecked={formData.enable_end_time}
                                     onChange={(_event, checked) => handleSelectChange(checked, 'enable_end_time')}
                                 />
                             </GridItem>
 
+                            <GridItem span={12} lg={6}>
+                                <FormGroup label="⏱️ Auto-Off Delay (Seconds after trigger — Optional)" fieldId="auto-off-delay-input">
+                                    <NumberInput
+                                        id="auto-off-delay-input"
+                                        value={formatNumberValue(formData.auto_off_delay ?? 0)}
+                                        min={0}
+                                        max={86400}
+                                        onMinus={() => handleSelectChange(Math.max(0, Number(formData.auto_off_delay || 0) - 10), 'auto_off_delay')}
+                                        onPlus={() => handleSelectChange(Number(formData.auto_off_delay || 0) + 10, 'auto_off_delay')}
+                                        onChange={(e) => handleSelectChange(Math.max(0, Number(e.currentTarget.value) || 0), 'auto_off_delay')}
+                                        widthChars={5}
+                                    />
+                                    <FormHelperText>
+                                        <HelperText><HelperTextItem>Runs the opposite/end action X seconds after starting (e.g. 30s or 60s for motion lights). 0 = disabled.</HelperTextItem></HelperText>
+                                    </FormHelperText>
+                                </FormGroup>
+                            </GridItem>
+
                             {formData.enable_end_time && (
                                 <GridItem span={12}>
-                                    <Flex spaceItems={{ default: 'spaceItemsLg' }} alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'wrap' }}>
-                                        <FlexItem>
-                                            <Radio
-                                                id="end-trigger-fixed"
-                                                name="end_time_trigger"
-                                                label="Fixed Clock Time"
-                                                isChecked={formData.end_time_trigger !== 'sun'}
-                                                onChange={() => handleSelectChange('fixed', 'end_time_trigger')}
-                                            />
-                                        </FlexItem>
-                                        <FlexItem>
-                                            <Radio
-                                                id="end-trigger-sun"
-                                                name="end_time_trigger"
-                                                label="Sun Event (Sunset / Sunrise / Angle)"
-                                                isChecked={formData.end_time_trigger === 'sun'}
-                                                onChange={() => handleSelectChange('sun', 'end_time_trigger')}
-                                            />
-                                        </FlexItem>
-
-                                        {formData.end_time_trigger !== 'sun' ? (
-                                            <FlexItem>
-                                                <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsSm' }}>
+                                    <Card isFlat style={{ backgroundColor: '#1E1E1E', border: '1px solid var(--pf-v5-global--BorderColor--100)', padding: '12px' }}>
+                                        <Grid hasGutter md={6}>
+                                            <GridItem span={12} lg={7}>
+                                                <Flex spaceItems={{ default: 'spaceItemsLg' }} alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'wrap' }}>
                                                     <FlexItem>
-                                                        <TimePicker
-                                                            time={formData.end_time || '17:00'}
-                                                            onChange={(_e, t) => handleTimeChange(t, 'end_time')}
-                                                            is24Hour
+                                                        <Radio
+                                                            id="end-trigger-fixed"
+                                                            name="end_time_trigger"
+                                                            label="Fixed Clock Time"
+                                                            isChecked={formData.end_time_trigger !== 'sun'}
+                                                            onChange={() => handleSelectChange('fixed', 'end_time_trigger')}
                                                         />
                                                     </FlexItem>
-                                                    {isOvernightStandard && (
+                                                    <FlexItem>
+                                                        <Radio
+                                                            id="end-trigger-sun"
+                                                            name="end_time_trigger"
+                                                            label="Sun Event (Sunset / Sunrise / Angle)"
+                                                            isChecked={formData.end_time_trigger === 'sun'}
+                                                            onChange={() => handleSelectChange('sun', 'end_time_trigger')}
+                                                        />
+                                                    </FlexItem>
+
+                                                    {formData.end_time_trigger !== 'sun' ? (
                                                         <FlexItem>
-                                                            <Label color="blue" isCompact icon={<ClockIcon />}>
-                                                                Overnight (+1 day)
-                                                            </Label>
+                                                            <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsSm' }}>
+                                                                <FlexItem>
+                                                                    <TimePicker
+                                                                        time={formData.end_time || '17:00'}
+                                                                        onChange={(_e, t) => handleTimeChange(t, 'end_time')}
+                                                                        is24Hour
+                                                                    />
+                                                                </FlexItem>
+                                                                {isOvernightStandard && (
+                                                                    <FlexItem>
+                                                                        <Label color="blue" isCompact icon={<ClockIcon />}>
+                                                                            Overnight (+1 day)
+                                                                        </Label>
+                                                                    </FlexItem>
+                                                                )}
+                                                            </Flex>
+                                                        </FlexItem>
+                                                    ) : (
+                                                        <FlexItem>
+                                                            <Flex spaceItems={{ default: 'spaceItemsSm' }} alignItems={{ default: 'alignItemsCenter' }}>
+                                                                <FlexItem>
+                                                                    <FormSelect
+                                                                        value={formData.end_sun_event || 'sunset'}
+                                                                        onChange={(_e, val) => handleSelectChange(val, 'end_sun_event')}
+                                                                    >
+                                                                        <FormSelectOption value="sunset" label="🌙 Sunset" />
+                                                                        <FormSelectOption value="sunrise" label="☀️ Sunrise" />
+                                                                    </FormSelect>
+                                                                </FlexItem>
+                                                                <FlexItem>
+                                                                    <FormSelect
+                                                                        value={formData.end_sun_offset_sign || '+'}
+                                                                        onChange={(_e, val) => handleSelectChange(val, 'end_sun_offset_sign')}
+                                                                    >
+                                                                        <FormSelectOption value="+" label="+" />
+                                                                        <FormSelectOption value="-" label="-" />
+                                                                    </FormSelect>
+                                                                </FlexItem>
+                                                                <FlexItem>
+                                                                    <NumberInput
+                                                                        value={formatNumberValue(formData.end_sun_offset_minutes ?? 0)}
+                                                                        min={0}
+                                                                        max={300}
+                                                                        onMinus={() => handleSelectChange(Math.max(0, Number(formData.end_sun_offset_minutes || 0) - 5), 'end_sun_offset_minutes')}
+                                                                        onPlus={() => handleSelectChange(Number(formData.end_sun_offset_minutes || 0) + 5, 'end_sun_offset_minutes')}
+                                                                        onChange={(e) => handleSelectChange(Number(e.currentTarget.value) || 0, 'end_sun_offset_minutes')}
+                                                                        widthChars={3}
+                                                                    />
+                                                                </FlexItem>
+                                                                <FlexItem>
+                                                                    <NumberInput
+                                                                        value={formatNumberValue(formData.end_solar_elevation)}
+                                                                        min={-90}
+                                                                        max={90}
+                                                                        onMinus={() => handleSelectChange(Number(formData.end_solar_elevation || 0) - 1, 'end_solar_elevation')}
+                                                                        onPlus={() => handleSelectChange(Number(formData.end_solar_elevation || 0) + 1, 'end_solar_elevation')}
+                                                                        onChange={(e) => handleSelectChange(e.currentTarget.value === '' ? '' : Number(e.currentTarget.value), 'end_solar_elevation')}
+                                                                        widthChars={3}
+                                                                    />
+                                                                </FlexItem>
+                                                            </Flex>
                                                         </FlexItem>
                                                     )}
                                                 </Flex>
-                                            </FlexItem>
-                                        ) : (
-                                            <FlexItem>
-                                                <Flex spaceItems={{ default: 'spaceItemsSm' }} alignItems={{ default: 'alignItemsCenter' }}>
-                                                    <FlexItem>
-                                                        <FormSelect
-                                                            value={formData.end_sun_event || 'sunset'}
-                                                            onChange={(_e, val) => handleSelectChange(val, 'end_sun_event')}
-                                                        >
-                                                            <FormSelectOption value="sunset" label="🌙 Sunset" />
-                                                            <FormSelectOption value="sunrise" label="☀️ Sunrise" />
-                                                        </FormSelect>
-                                                    </FlexItem>
-                                                    <FlexItem>
-                                                        <FormSelect
-                                                            value={formData.end_sun_offset_sign || '+'}
-                                                            onChange={(_e, val) => handleSelectChange(val, 'end_sun_offset_sign')}
-                                                        >
-                                                            <FormSelectOption value="+" label="+" />
-                                                            <FormSelectOption value="-" label="-" />
-                                                        </FormSelect>
-                                                    </FlexItem>
-                                                    <FlexItem>
-                                                        <NumberInput
-                                                            value={formatNumberValue(formData.end_sun_offset_minutes ?? 0)}
-                                                            min={0}
-                                                            max={300}
-                                                            onMinus={() => handleSelectChange(Math.max(0, Number(formData.end_sun_offset_minutes || 0) - 5), 'end_sun_offset_minutes')}
-                                                            onPlus={() => handleSelectChange(Number(formData.end_sun_offset_minutes || 0) + 5, 'end_sun_offset_minutes')}
-                                                            onChange={(e) => handleSelectChange(Number(e.currentTarget.value) || 0, 'end_sun_offset_minutes')}
-                                                            widthChars={3}
-                                                        />
-                                                    </FlexItem>
-                                                    <FlexItem>
-                                                        <NumberInput
-                                                            value={formatNumberValue(formData.end_solar_elevation)}
-                                                            min={-90}
-                                                            max={90}
-                                                            onMinus={() => handleSelectChange(Number(formData.end_solar_elevation || 0) - 1, 'end_solar_elevation')}
-                                                            onPlus={() => handleSelectChange(Number(formData.end_solar_elevation || 0) + 1, 'end_solar_elevation')}
-                                                            onChange={(e) => handleSelectChange(e.currentTarget.value === '' ? '' : Number(e.currentTarget.value), 'end_solar_elevation')}
-                                                            widthChars={3}
-                                                        />
-                                                    </FlexItem>
-                                                </Flex>
-                                            </FlexItem>
-                                        )}
-                                    </Flex>
+                                            </GridItem>
+                                            <GridItem span={12} lg={5}>
+                                                <FormGroup label="End Action Override (Optional)" fieldId="std-end-service">
+                                                    <FormSelect
+                                                        id="std-end-service"
+                                                        value={formData.end_service || ''}
+                                                        onChange={(_e, val) => handleSelectChange(val, 'end_service')}
+                                                    >
+                                                        <FormSelectOption value="" label="-- Automatic Opposite Action --" />
+                                                        {domainServices.map((s: any) => (
+                                                            <FormSelectOption key={s.value} value={s.value} label={s.label} />
+                                                        ))}
+                                                    </FormSelect>
+                                                </FormGroup>
+                                            </GridItem>
+                                        </Grid>
+                                    </Card>
                                 </GridItem>
                             )}
                         </>
                     )}
 
                     {/* --- CHOOSE MODE OPTIONS BUILDER --- */}
-                    {formData.use_choose_mode && (
+                    {isChooseMode && (
                         <GridItem span={12}>
                             <Card isFlat style={{ border: '1px solid #38BDF8', backgroundColor: '#1E1E1E' }}>
                                 <CardHeader>
@@ -920,7 +972,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                             : Boolean(opt.workday_rule_workdays === false || opt.workday_rule_weekends === false || opt.workday_rule_holidays === false);
                                         const isOvernightBranch = opt.enable_end_time && opt.end_time && opt.start_time && opt.end_time <= opt.start_time;
 
-                                        // Accurately determine the trigger mode of this branch
                                         const branchTriggerMode: 'time' | 'sun' | 'event_only' = opt.sun_event
                                             ? 'sun'
                                             : (opt.start_time !== undefined && opt.start_time !== '' && opt.start_time !== null)
@@ -937,14 +988,12 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                 </CardHeader>
                                                 <CardBody>
                                                     <Grid hasGutter md={6}>
-                                                        {/* Branch Label */}
                                                         <GridItem span={12} lg={4}>
                                                             <FormGroup label="Branch Label" fieldId={`opt-name-${idx}`}>
                                                                 <TextInput value={opt.name} onChange={(_e, val) => updateChooseOption(opt.id, 'name', val)} />
                                                             </FormGroup>
                                                         </GridItem>
                                                         
-                                                        {/* Action / Service Override for this Branch */}
                                                         <GridItem span={12} lg={4}>
                                                             <FormGroup label="Start Action Override (Optional)" fieldId={`opt-service-${idx}`}>
                                                                 <FormSelect
@@ -960,7 +1009,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </FormGroup>
                                                         </GridItem>
 
-                                                        {/* Branch Trigger Mode Selector */}
                                                         <GridItem span={12} lg={4}>
                                                             <FormGroup label="Branch Trigger Mode" fieldId={`opt-trigger-mode-${idx}`}>
                                                                 <FormSelect
@@ -986,14 +1034,13 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </FormGroup>
                                                         </GridItem>
 
-                                                        {/* Dynamic rendering based on Branch Trigger Mode */}
                                                         {branchTriggerMode === 'event_only' && (
                                                             <GridItem span={12}>
                                                                 <div style={{ padding: '8px 12px', backgroundColor: 'rgba(56, 189, 248, 0.1)', border: '1px solid #38BDF8', borderRadius: '4px', fontSize: '12px', color: '#38BDF8' }}>
                                                                     <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsSm' }}>
                                                                         <FlexItem><BoltIcon /></FlexItem>
                                                                         <FlexItem>
-                                                                            <b>Event / Sensor Trigger Only:</b> This branch has no scheduled clock alarm. It will only execute when a device trigger fires (e.g. charging power drops below 1.4W) or when manually triggered.
+                                                                            <b>Event / Sensor Trigger Only:</b> This branch has no scheduled clock alarm. It will only execute when a device trigger fires or when manually triggered.
                                                                         </FlexItem>
                                                                     </Flex>
                                                                 </div>
@@ -1064,7 +1111,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </>
                                                         )}
 
-                                                        {/* Target Entities for this Branch */}
                                                         {uniqueSelectedEntities.length > 0 && (
                                                             <GridItem span={12}>
                                                                 <FormGroup label="Target Entities for this Branch" fieldId={`opt-ents-${idx}`}>
@@ -1088,7 +1134,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </GridItem>
                                                         )}
 
-                                                        {/* --- BRANCH CONDITIONS BUILDER (Index-based) --- */}
                                                         <GridItem span={12}>
                                                             <Card isFlat style={{ backgroundColor: '#1E293B', border: '1px solid #38BDF8', padding: '12px' }}>
                                                                 <Flex justifyContent={{ default: 'justifyContentSpaceBetween' }} alignItems={{ default: 'alignItemsCenter' }} className="pf-v5-u-mb-xs">
@@ -1176,7 +1221,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                                                     />
                                                                                 </GridItem>
                                                                                 <GridItem span={12} lg={2}>
-                                                                                    <Flex spaceItems={{ default: 'spaceItemsXs' }}>
+                                                                                    <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'nowrap' }}>
                                                                                         <FlexItem grow={{ default: 'grow' }}>
                                                                                             <NumberInput
                                                                                                 value={formatNumberValue(cond.duration_seconds || 0)}
@@ -1211,7 +1256,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                                     </FlexItem>
                                                                 </Flex>
 
-                                                                {/* Per-Branch Jinja2 Template */}
                                                                 <FormGroup label="Optional Jinja2 Template (Branch-Specific)" fieldId={`opt-cond-tpl-${idx}`} className="pf-v5-u-mt-xs">
                                                                     <TextArea
                                                                         id={`opt-cond-tpl-${idx}`}
@@ -1224,7 +1268,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </Card>
                                                         </GridItem>
 
-                                                        {/* Branch Checkboxes */}
                                                         <GridItem span={12}>
                                                             <Divider className="pf-v5-u-my-xs" />
                                                             <Flex spaceItems={{ default: 'spaceItemsLg' }} flexWrap={{ default: 'wrap' }}>
@@ -1269,10 +1312,26 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </Flex>
                                                         </GridItem>
 
-                                                        {/* Branch Calendar Panel */}
                                                         {hasBranchCalendars && (
                                                             <GridItem span={12}>
                                                                 <Card isFlat style={{ backgroundColor: '#1E293B', border: '1px solid #334155', padding: '10px' }}>
+                                                                    <Flex justifyContent={{ default: 'justifyContentSpaceBetween' }} alignItems={{ default: 'alignItemsCenter' }} className="pf-v5-u-mb-xs">
+                                                                        <FlexItem><b style={{ fontSize: '13px' }}>🗓️ Branch Calendar Rules</b></FlexItem>
+                                                                        <FlexItem>
+                                                                            <Flex spaceItems={{ default: 'spaceItemsSm' }} alignItems={{ default: 'alignItemsCenter' }}>
+                                                                                <FlexItem><span style={{ fontSize: '12px' }}>Logic:</span></FlexItem>
+                                                                                <FlexItem>
+                                                                                    <FormSelect
+                                                                                        value={opt.calendar_logic || 'or'}
+                                                                                        onChange={(_e, val) => updateChooseOption(opt.id, 'calendar_logic', val)}
+                                                                                    >
+                                                                                        <FormSelectOption value="or" label="Match ANY (OR)" />
+                                                                                        <FormSelectOption value="and" label="Match ALL (AND)" />
+                                                                                    </FormSelect>
+                                                                                </FlexItem>
+                                                                            </Flex>
+                                                                        </FlexItem>
+                                                                    </Flex>
                                                                     {(opt.calendar_rules || []).map((rule, calIdx) => (
                                                                         <Grid hasGutter md={6} key={rule.id || `b_cal_${idx}_${calIdx}`} className="pf-v5-u-mb-xs">
                                                                             <GridItem span={12} lg={7}>
@@ -1284,7 +1343,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                                                 />
                                                                             </GridItem>
                                                                             <GridItem span={12} lg={5}>
-                                                                                <Flex spaceItems={{ default: 'spaceItemsXs' }}>
+                                                                                <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'nowrap' }}>
                                                                                     <FlexItem grow={{ default: 'grow' }}>
                                                                                         <FormSelect
                                                                                             value={rule.target_state || 'off'}
@@ -1308,41 +1367,53 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </GridItem>
                                                         )}
 
-                                                        {/* Branch Workday Panel */}
                                                         {hasBranchWorkday && (
                                                             <GridItem span={12}>
                                                                 <Card isFlat style={{ backgroundColor: '#1E293B', border: '1px solid #334155', padding: '10px' }}>
-                                                                    <Flex spaceItems={{ default: 'spaceItemsLg' }} flexWrap={{ default: 'wrap' }}>
-                                                                        <FlexItem>
-                                                                            <Checkbox
-                                                                                id={`opt-rule-workdays-${idx}`}
-                                                                                label="Allow Workdays"
-                                                                                isChecked={opt.workday_rule_workdays !== false}
-                                                                                onChange={(_e, val) => updateChooseOption(opt.id, 'workday_rule_workdays', val)}
-                                                                            />
-                                                                        </FlexItem>
-                                                                        <FlexItem>
-                                                                            <Checkbox
-                                                                                id={`opt-rule-weekends-${idx}`}
-                                                                                label="Allow Weekends"
-                                                                                isChecked={opt.workday_rule_weekends !== false}
-                                                                                onChange={(_e, val) => updateChooseOption(opt.id, 'workday_rule_weekends', val)}
-                                                                            />
-                                                                        </FlexItem>
-                                                                        <FlexItem>
-                                                                            <Checkbox
-                                                                                id={`opt-rule-holidays-${idx}`}
-                                                                                label="Allow Holidays"
-                                                                                isChecked={opt.workday_rule_holidays !== false}
-                                                                                onChange={(_e, val) => updateChooseOption(opt.id, 'workday_rule_holidays', val)}
-                                                                            />
-                                                                        </FlexItem>
-                                                                    </Flex>
+                                                                    <Grid hasGutter md={6}>
+                                                                        <GridItem span={12} lg={7}>
+                                                                            <Flex spaceItems={{ default: 'spaceItemsLg' }} flexWrap={{ default: 'wrap' }}>
+                                                                                <FlexItem>
+                                                                                    <Checkbox
+                                                                                        id={`opt-rule-workdays-${idx}`}
+                                                                                        label="Allow Workdays"
+                                                                                        isChecked={opt.workday_rule_workdays !== false}
+                                                                                        onChange={(_e, val) => updateChooseOption(opt.id, 'workday_rule_workdays', val)}
+                                                                                    />
+                                                                                </FlexItem>
+                                                                                <FlexItem>
+                                                                                    <Checkbox
+                                                                                        id={`opt-rule-weekends-${idx}`}
+                                                                                        label="Allow Weekends"
+                                                                                        isChecked={opt.workday_rule_weekends !== false}
+                                                                                        onChange={(_e, val) => updateChooseOption(opt.id, 'workday_rule_weekends', val)}
+                                                                                    />
+                                                                                </FlexItem>
+                                                                                <FlexItem>
+                                                                                    <Checkbox
+                                                                                        id={`opt-rule-holidays-${idx}`}
+                                                                                        label="Allow Holidays"
+                                                                                        isChecked={opt.workday_rule_holidays !== false}
+                                                                                        onChange={(_e, val) => updateChooseOption(opt.id, 'workday_rule_holidays', val)}
+                                                                                    />
+                                                                                </FlexItem>
+                                                                            </Flex>
+                                                                        </GridItem>
+                                                                        <GridItem span={12} lg={5}>
+                                                                            <FormGroup label="Workday Sensor (Optional Override)" fieldId={`opt-workday-sensor-${idx}`}>
+                                                                                <SearchableEntitySelect
+                                                                                    value={opt.workday_sensor || ''}
+                                                                                    onChange={(val) => updateChooseOption(opt.id, 'workday_sensor', val)}
+                                                                                    entities={binarySensors}
+                                                                                    placeholder="Auto-detect (binary_sensor.workday)"
+                                                                                />
+                                                                            </FormGroup>
+                                                                        </GridItem>
+                                                                    </Grid>
                                                                 </Card>
                                                             </GridItem>
                                                         )}
 
-                                                        {/* Branch Otherwise Time */}
                                                         {opt.enable_otherwise && (
                                                             <GridItem span={12} lg={6}>
                                                                 <FormGroup label="⏱️ Fallback ('Otherwise') Time" fieldId={`opt-otherwise-time-${idx}`}>
@@ -1351,7 +1422,6 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                             </GridItem>
                                                         )}
 
-                                                        {/* Branch End Time & Optional Action Override */}
                                                         {opt.enable_end_time && (
                                                             <GridItem span={12}>
                                                                 <Card isFlat style={{ backgroundColor: '#1E1E1E', border: '1px solid var(--pf-v5-global--BorderColor--100)', padding: '10px' }}>
@@ -1463,7 +1533,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                         </GridItem>
                     )}
 
-                    {/* --- REPEAT DAYS SELECTOR --- */}
+                    {/* --- REPEAT DAYS & DATE RANGE SELECTOR --- */}
                     <GridItem span={12}><Divider className="pf-v5-u-my-xs" /></GridItem>
                     <GridItem span={12}>
                         <FormGroup label="Repeat On Days" isRequired fieldId="repeat-days-group">
@@ -1494,8 +1564,42 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                         </FormGroup>
                     </GridItem>
 
-                    {/* Standard Mode Workday & Calendar Integration */}
-                    {!formData.use_choose_mode && (
+                    {/* Specific Date Range Limiter */}
+                    <GridItem span={12}>
+                        <Checkbox
+                            id="enable-date-range"
+                            label="📆 Limit Schedule to Specific Date Range (Optional — e.g. Winter / Holiday dates)"
+                            isChecked={!!formData.enable_date_range}
+                            onChange={(_e, checked) => handleSelectChange(checked, 'enable_date_range')}
+                        />
+                    </GridItem>
+                    {formData.enable_date_range && (
+                        <>
+                            <GridItem span={12} lg={6}>
+                                <FormGroup label="Start Date" fieldId="start-date-input">
+                                    <TextInput
+                                        id="start-date-input"
+                                        type="date"
+                                        value={formData.start_date || ''}
+                                        onChange={(_e, val) => handleSelectChange(val, 'start_date')}
+                                    />
+                                </FormGroup>
+                            </GridItem>
+                            <GridItem span={12} lg={6}>
+                                <FormGroup label="End Date" fieldId="end-date-input">
+                                    <TextInput
+                                        id="end-date-input"
+                                        type="date"
+                                        value={formData.end_date || ''}
+                                        onChange={(_e, val) => handleSelectChange(val, 'end_date')}
+                                    />
+                                </FormGroup>
+                            </GridItem>
+                        </>
+                    )}
+
+                    {/* Workday & Calendar Integration (Standard & Dynamic Modes) */}
+                    {!isChooseMode && (
                         <>
                             <GridItem span={12}><Divider className="pf-v5-u-my-xs" /></GridItem>
                             <GridItem span={12}>
@@ -1513,32 +1617,46 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                     <Card isFlat style={{ border: '1px solid var(--pf-v5-global--BorderColor--100)', backgroundColor: '#1E1E1E' }}>
                                         <CardHeader><b>HA Workday & Public Holiday Rules</b></CardHeader>
                                         <CardBody>
-                                            <Flex spaceItems={{ default: 'spaceItemsLg' }} flexWrap={{ default: 'wrap' }}>
-                                                <FlexItem>
-                                                    <Checkbox
-                                                        id="workday-rule-workdays"
-                                                        label="Allow on Workdays"
-                                                        isChecked={formData.workday_rule_workdays}
-                                                        onChange={(_e, val) => handleSelectChange(val, 'workday_rule_workdays')}
-                                                    />
-                                                </FlexItem>
-                                                <FlexItem>
-                                                    <Checkbox
-                                                        id="workday-rule-weekends"
-                                                        label="Allow on Weekends"
-                                                        isChecked={formData.workday_rule_weekends}
-                                                        onChange={(_e, val) => handleSelectChange(val, 'workday_rule_weekends')}
-                                                    />
-                                                </FlexItem>
-                                                <FlexItem>
-                                                    <Checkbox
-                                                        id="workday-rule-holidays"
-                                                        label="Allow on Public Holidays"
-                                                        isChecked={formData.workday_rule_holidays}
-                                                        onChange={(_e, val) => handleSelectChange(val, 'workday_rule_holidays')}
-                                                    />
-                                                </FlexItem>
-                                            </Flex>
+                                            <Grid hasGutter md={6}>
+                                                <GridItem span={12} lg={7}>
+                                                    <Flex spaceItems={{ default: 'spaceItemsLg' }} flexWrap={{ default: 'wrap' }}>
+                                                        <FlexItem>
+                                                            <Checkbox
+                                                                id="workday-rule-workdays"
+                                                                label="Allow on Workdays"
+                                                                isChecked={formData.workday_rule_workdays}
+                                                                onChange={(_e, val) => handleSelectChange(val, 'workday_rule_workdays')}
+                                                            />
+                                                        </FlexItem>
+                                                        <FlexItem>
+                                                            <Checkbox
+                                                                id="workday-rule-weekends"
+                                                                label="Allow on Weekends"
+                                                                isChecked={formData.workday_rule_weekends}
+                                                                onChange={(_e, val) => handleSelectChange(val, 'workday_rule_weekends')}
+                                                            />
+                                                        </FlexItem>
+                                                        <FlexItem>
+                                                            <Checkbox
+                                                                id="workday-rule-holidays"
+                                                                label="Allow on Public Holidays"
+                                                                isChecked={formData.workday_rule_holidays}
+                                                                onChange={(_e, val) => handleSelectChange(val, 'workday_rule_holidays')}
+                                                            />
+                                                        </FlexItem>
+                                                    </Flex>
+                                                </GridItem>
+                                                <GridItem span={12} lg={5}>
+                                                    <FormGroup label="Workday Binary Sensor" fieldId="std-workday-sensor">
+                                                        <SearchableEntitySelect
+                                                            value={formData.workday_sensor || ''}
+                                                            onChange={(val) => handleSelectChange(val, 'workday_sensor')}
+                                                            entities={binarySensors}
+                                                            placeholder="binary_sensor.workday"
+                                                        />
+                                                    </FormGroup>
+                                                </GridItem>
+                                            </Grid>
                                         </CardBody>
                                     </Card>
                                 </GridItem>
@@ -1563,7 +1681,25 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                             {((formData.calendar_rules || []).length > 0 || !!formData.calendar_entity) && (
                                 <GridItem span={12}>
                                     <Card isFlat style={{ border: '1px solid var(--pf-v5-global--BorderColor--100)', backgroundColor: '#1E1E1E' }}>
-                                        <CardHeader><b>Calendar Match Rules (Index-based)</b></CardHeader>
+                                        <CardHeader>
+                                            <Flex justifyContent={{ default: 'justifyContentSpaceBetween' }} alignItems={{ default: 'alignItemsCenter' }}>
+                                                <FlexItem><b>Calendar Match Rules</b></FlexItem>
+                                                <FlexItem>
+                                                    <Flex spaceItems={{ default: 'spaceItemsSm' }} alignItems={{ default: 'alignItemsCenter' }}>
+                                                        <FlexItem><span style={{ fontSize: '12px' }}>Logic:</span></FlexItem>
+                                                        <FlexItem>
+                                                            <FormSelect
+                                                                value={formData.calendar_logic || 'or'}
+                                                                onChange={(_e, val) => handleSelectChange(val, 'calendar_logic')}
+                                                            >
+                                                                <FormSelectOption value="or" label="Match ANY (OR)" />
+                                                                <FormSelectOption value="and" label="Match ALL (AND)" />
+                                                            </FormSelect>
+                                                        </FlexItem>
+                                                    </Flex>
+                                                </FlexItem>
+                                            </Flex>
+                                        </CardHeader>
                                         <CardBody>
                                             {(formData.calendar_rules || []).map((rule, calIdx) => (
                                                 <Grid hasGutter md={6} key={rule.id || `std_cal_${calIdx}`} className="pf-v5-u-mb-xs">
@@ -1576,7 +1712,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                                         />
                                                     </GridItem>
                                                     <GridItem span={12} lg={4}>
-                                                        <Flex spaceItems={{ default: 'spaceItemsXs' }}>
+                                                        <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'nowrap' }}>
                                                             <FlexItem grow={{ default: 'grow' }}>
                                                                 <FormSelect
                                                                     value={rule.target_state || 'on'}

@@ -21,6 +21,13 @@ const ATTRIBUTE_BLOCKLIST = [
     'entity_picture', 'assumed_state', 'unit_of_measurement',
 ];
 
+const PROFILE_LABELS: Record<string, string> = {
+    solar_cover: '☀️ Solar Cover Tracking / Shading',
+    climate_adaptive: '🔥 Adaptive Climate Control',
+    proportional: '📈 Proportional Sensor Scaling',
+    binary_hysteresis: '🔁 Dual-Threshold Hysteresis (On/Off)'
+};
+
 interface ReviewTabProps {
     formData: ScheduleFormData;
     handleChange: (value: any, event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement> | FormEvent<HTMLInputElement>) => void;
@@ -82,6 +89,9 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
         return formData.end_time <= formData.start_time;
     }, [formData.start_time, formData.end_time, formData.enable_end_time]);
 
+    const hasStandardClockOrSun = Boolean(!formData.use_dynamic_mode && !formData.use_choose_mode && (formData.trigger_time_active || formData.trigger_sun_active || formData.enable_end_time));
+    const dyn = formData.dynamic_config;
+
     return (
          <div className="pf-v5-u-p-lg">
             <Grid hasGutter>
@@ -104,37 +114,163 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                          <DescriptionListGroup><DescriptionListTerm>Master Action</DescriptionListTerm><DescriptionListDescription>{serviceName}</DescriptionListDescription></DescriptionListGroup>
                          <DescriptionListGroup><DescriptionListTerm>Master Target Entities</DescriptionListTerm><DescriptionListDescription>{entityNames}</DescriptionListDescription></DescriptionListGroup>
 
-                         {formData.use_choose_mode ? (
+                         {/* --- ADAPTIVE CONTROL REVIEW --- */}
+                         {formData.use_dynamic_mode && dyn && (
+                             <>
+                                 <DescriptionListGroup>
+                                     <DescriptionListTerm>Adaptive Profile</DescriptionListTerm>
+                                     <DescriptionListDescription>
+                                         <Label color="blue">{PROFILE_LABELS[dyn.profile] || dyn.profile}</Label>
+                                         <div style={{ fontSize: '12px', marginTop: '4px' }}>
+                                             Polls every <b>{dyn.poll_interval_seconds || 300}s</b>
+                                             {dyn.active_only_daylight ? ' • Daylight only' : ''}
+                                             {dyn.active_start_time && dyn.active_end_time ? ` • Window ${dyn.active_start_time}–${dyn.active_end_time}` : ''}
+                                         </div>
+                                         {dyn.profile === 'solar_cover' && (
+                                             <div style={{ fontSize: '12px', marginTop: '2px' }}>
+                                                 Azimuth <b>{dyn.window_azimuth}°</b> (FOV {dyn.fov_left}°/{dyn.fov_right}°), Min Elev <b>{dyn.min_sun_elevation}°</b>, Size: <b>{dyn.window_size}</b>
+                                                 {Number(dyn.calibration_interval_min) > 0 ? ` • Recalib every ${dyn.calibration_interval_min}m` : ''}
+                                             </div>
+                                         )}
+                                         {dyn.profile === 'climate_adaptive' && (
+                                             <div style={{ fontSize: '12px', marginTop: '2px' }}>
+                                                 Mode: <b>{dyn.hvac_mode}</b> • Comfort: <b>{dyn.comfort_temp}°C</b> • Eco: <b>{dyn.eco_temp}°C</b> • Away Offset: <b>-{dyn.away_offset}°C</b>
+                                             </div>
+                                         )}
+                                         {dyn.profile === 'proportional' && (
+                                             <div style={{ fontSize: '12px', marginTop: '2px' }}>
+                                                 <code>{dyn.source_entity}</code> [{dyn.input_min}..{dyn.input_max}] &rarr; [{dyn.output_min}..{dyn.output_max}]{dyn.invert_output ? ' (Inverted)' : ''}
+                                             </div>
+                                         )}
+                                     </DescriptionListDescription>
+                                 </DescriptionListGroup>
+
+                                 <DescriptionListGroup>
+                                     <DescriptionListTerm>Thresholds, Forecast Boost &amp; Overrides</DescriptionListTerm>
+                                     <DescriptionListDescription>
+                                         {(dyn.hysteresis_rules || []).length > 0 && (
+                                             <ul style={{ paddingLeft: '1rem', margin: '0 0 4px 0', fontSize: '12px' }}>
+                                                 {(dyn.hysteresis_rules || []).map((hr, idx) => (
+                                                     <li key={hr.id || idx}>
+                                                         <code>{hr.entity_id}</code> ({hr.direction}: start <b>{hr.start_threshold}</b> / stop <b>{hr.stop_threshold}</b>)
+                                                         {hr.fallback_entity_id ? <> • fallback: <code>{hr.fallback_entity_id}</code></> : null}
+                                                     </li>
+                                                 ))}
+                                             </ul>
+                                         )}
+                                         {dyn.forecast_boost_enabled && dyn.forecast_entity_id && (
+                                             <div style={{ fontSize: '12px', marginBottom: '4px' }}>
+                                                 ☀️ Forecast Boost: when <code>{dyn.forecast_entity_id}</code> &ge; <b>{dyn.forecast_threshold}</b>, shift start by <b>{dyn.forecast_threshold_offset}</b>
+                                                 {dyn.forecast_target_entity_id ? <> on <code>{dyn.forecast_target_entity_id}</code></> : ' on temperature rules'}
+                                             </div>
+                                         )}
+                                         <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'wrap' }}>
+                                             {dyn.manual_override_enabled !== false && (
+                                                 <FlexItem><Label isCompact color="orange">🖐️ Manual Override ({dyn.manual_override_minutes || 0}m)</Label></FlexItem>
+                                             )}
+                                             {dyn.pause_entity && (
+                                                 <FlexItem><Label isCompact color="grey">⏸️ Pause: {dyn.pause_entity}</Label></FlexItem>
+                                             )}
+                                             {dyn.enable_alarm_control && dyn.alarm_entity && (
+                                                 <FlexItem><Label isCompact color="red">🚨 Alarm: {dyn.alarm_required_state}</Label></FlexItem>
+                                             )}
+                                             {dyn.resident_sensor && (
+                                                 <FlexItem><Label isCompact color="purple">😴 Resident Sleep</Label></FlexItem>
+                                             )}
+                                             {(dyn.presence_entities || []).length > 0 && (
+                                                 <FlexItem><Label isCompact color="cyan">👥 Presence ({dyn.presence_entities?.length})</Label></FlexItem>
+                                             )}
+                                         </Flex>
+                                     </DescriptionListDescription>
+                                 </DescriptionListGroup>
+                             </>
+                         )}
+
+                         {/* --- CHOOSE MODE REVIEW --- */}
+                         {!formData.use_dynamic_mode && formData.use_choose_mode && (
                              <DescriptionListGroup>
                                  <DescriptionListTerm>Choose Mode Branches</DescriptionListTerm>
                                  <DescriptionListDescription>
                                      <ul style={{ paddingLeft: '1rem', margin: 0 }}>
                                          {(formData.choose_options || []).map((opt) => {
                                              const isOvernight = opt.enable_end_time && opt.end_time && opt.start_time && opt.end_time <= opt.start_time;
+                                             const trigDisplay = opt.sun_event ? `Sun ${opt.sun_event}` : opt.start_time ? opt.start_time : '⚡ Event Only';
                                              return (
                                                  <li key={opt.id} style={{ marginBottom: '6px' }}>
                                                      <b>{opt.name}:</b> {opt.service ? `[Action: ${opt.service}] ` : ''}
-                                                     {opt.sun_event ? `Sun ${opt.sun_event}` : opt.start_time}
+                                                     {trigDisplay}
                                                      {opt.enable_end_time ? ` → Close ${opt.end_time || opt.end_sun_event}` : ''}
                                                      {opt.end_service ? ` [Close Action: ${opt.end_service}]` : ''}
                                                      {isOvernight ? ' (Overnight +1d)' : ''}
                                                      {opt.condition_rules && opt.condition_rules.length > 0 && ` (${opt.condition_rules.length} condition rule(s))`}
-                                                     {opt.condition_template && ` [Custom Template]`}
                                                  </li>
                                              );
                                          })}
                                      </ul>
                                  </DescriptionListDescription>
                              </DescriptionListGroup>
-                         ) : (
+                         )}
+
+                         {/* --- STANDARD CLOCK/SUN REVIEW --- */}
+                         {hasStandardClockOrSun && (
                              <DescriptionListGroup>
-                                 <DescriptionListTerm>Triggers & Start Time</DescriptionListTerm>
+                                 <DescriptionListTerm>Clock / Sun Schedule</DescriptionListTerm>
                                  <DescriptionListDescription>
-                                     {formData.trigger_sun_active ? (formData.sun_event ? `Sun ${formData.sun_event}` : 'Sun Event') : formatTime(formData.start_time)}
+                                     {formData.trigger_sun_active
+                                         ? (formData.sun_event ? `Sun ${formData.sun_event}` : 'Sun Event')
+                                         : formData.trigger_time_active
+                                             ? formatTime(formData.start_time)
+                                             : 'No Start Clock'}
                                      {formData.enable_end_time && (
-                                         <span> &rarr; End {formatTime(formData.end_time)} {isOvernightStandard && <Label isCompact color="blue" icon={<ClockIcon />}>Overnight</Label>}</span>
+                                         <span> &rarr; End {formData.end_time_trigger === 'sun' ? `Sun ${formData.end_sun_event}` : formatTime(formData.end_time)} {isOvernightStandard && <Label isCompact color="blue" icon={<ClockIcon />}>Overnight</Label>}</span>
                                      )}
                                      {formData.end_service && <span> [End Action: {formData.end_service}]</span>}
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
+                         )}
+
+                         {!formData.use_dynamic_mode && formData.trigger_device_active && formData.device_triggers && formData.device_triggers.length > 0 && (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Device Triggers ({(formData.device_trigger_logic || 'or').toUpperCase()})</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     <ul style={{ paddingLeft: '1rem', margin: 0 }}>
+                                         {formData.device_triggers.map((t, idx) => (
+                                             <li key={t.id || idx}>
+                                                 <code>{t.entity_id || '(unset)'}</code>:{' '}
+                                                 {t.from_state ? <><b>{t.from_state}</b> &rarr; </> : null}
+                                                 {t.operator || '=='} <b>{t.to_state}</b>
+                                                 {Number(t.duration_seconds) > 0 ? ` (hold ${t.duration_seconds}s)` : ''}
+                                             </li>
+                                         ))}
+                                     </ul>
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
+                         )}
+
+                         {!formData.use_dynamic_mode && formData.trigger_custom_active && formData.event_type && (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Custom HA Event</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     <Label color="cyan">{formData.event_type}</Label>
+                                     {formData.event_data_filter && <span style={{ marginLeft: '6px', fontSize: '12px' }}>Filter: <code>{formData.event_data_filter}</code></span>}
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
+                         )}
+
+                         {!formData.use_dynamic_mode && !formData.use_choose_mode && formData.trigger_interval_active && Number(formData.interval_seconds) >= 5 && (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Polling Interval</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     <Label color="blue" icon={<ClockIcon />}>Every {formData.interval_seconds}s</Label>
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
+                         )}
+
+                         {!formData.use_dynamic_mode && Number(formData.auto_off_delay) > 0 && (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Auto-Off Delay</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     <Label color="orange" icon={<ClockIcon />}>Turn off after {formData.auto_off_delay}s</Label>
                                  </DescriptionListDescription>
                              </DescriptionListGroup>
                          )}
@@ -148,6 +284,15 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                              </DescriptionListDescription>
                          </DescriptionListGroup>
 
+                         {formData.enable_date_range && (
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Date Range</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     {formData.start_date || 'Any'} &rarr; {formData.end_date || 'Any'}
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
+                         )}
+
                          <DescriptionListGroup>
                              <DescriptionListTerm>Boot Catch-Up</DescriptionListTerm>
                              <DescriptionListDescription>
@@ -159,7 +304,7 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
 
                          {formData.enable_retry && (
                              <DescriptionListGroup>
-                                 <DescriptionListTerm>State Verification & Retry</DescriptionListTerm>
+                                 <DescriptionListTerm>State Verification &amp; Retry</DescriptionListTerm>
                                  <DescriptionListDescription>
                                      <Label color="gold" icon={<RedoIcon />}>
                                          {formData.retry_attempts || 1}x Retry after {formData.retry_delay || 30}s
@@ -173,7 +318,21 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                          )}
 
                          {formData.notification_config?.enabled && (
-                             <DescriptionListGroup><DescriptionListTerm>Mobile Notification</DescriptionListTerm><DescriptionListDescription><Label color="gold">📱 {formData.notification_config.service}</Label></DescriptionListDescription></DescriptionListGroup>
+                             <DescriptionListGroup>
+                                 <DescriptionListTerm>Smart Push Notification</DescriptionListTerm>
+                                 <DescriptionListDescription>
+                                     <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'wrap' }}>
+                                         <FlexItem>
+                                             <Label color="gold">
+                                                 📱 {formData.notification_config.service}
+                                                 {(formData.notification_config.services?.length || 0) > 0 ? ` (+${formData.notification_config.services?.length})` : ''}
+                                             </Label>
+                                         </FlexItem>
+                                         {formData.notification_config.auto_clear_on_exit && <FlexItem><Label isCompact color="green">🧹 Auto-Clear</Label></FlexItem>}
+                                         {formData.notification_config.repeat_enabled && <FlexItem><Label isCompact color="orange">🔁 Every {formData.notification_config.repeat_interval_seconds || 600}s</Label></FlexItem>}
+                                     </Flex>
+                                 </DescriptionListDescription>
+                             </DescriptionListGroup>
                          )}
 
                          {formData.entity_guards && formData.entity_guards.length > 0 && (
@@ -183,7 +342,10 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                                      <Flex spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'wrap' }}>
                                          {formData.entity_guards.map(g => (
                                              <FlexItem key={g.id}>
-                                                 <Label color="gold">🛡️ {g.target_entity.split('.')[1]} &rarr; {g.guard_sensor.split('.')[1] || g.guard_sensor} ({g.allowed_state})</Label>
+                                                 <Label color="gold">
+                                                     🛡️ {g.target_entity.split('.')[1] || g.target_entity} &rarr; {g.guard_sensor.split('.')[1] || g.guard_sensor} ({g.operator || '=='} {g.allowed_state})
+                                                     {g.ventilation_position !== undefined && g.ventilation_position !== '' ? ` [Vent: ${g.ventilation_position}]` : ''}
+                                                 </Label>
                                              </FlexItem>
                                          ))}
                                      </Flex>
@@ -197,7 +359,7 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
 
                 {/* --- OPERATIONAL TUNING & ADVANCED OPTIONS --- */}
                 <GridItem span={12}>
-                     <Title headingLevel="h2" size="xl" className="pf-v5-u-mb-md">Operational Options & Payload</Title>
+                     <Title headingLevel="h2" size="xl" className="pf-v5-u-mb-md">Operational Options &amp; Payload</Title>
                      <Form>
                         <Grid hasGutter md={6}>
                             <GridItem span={12} lg={6}>
@@ -232,7 +394,6 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                                 </FormGroup>
                             </GridItem>
 
-                            {/* --- VERIFICATION & RETRY ON MISSED COMMANDS --- */}
                             <GridItem span={12}>
                                 <Checkbox
                                     id="enable-retry-toggle"
@@ -258,9 +419,6 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                                                 inputName="retry_delay"
                                                 widthChars={4}
                                             />
-                                            <FormHelperText>
-                                                <HelperText><HelperTextItem>Give covers enough time to travel to their destination before checking state (default: 30s).</HelperTextItem></HelperText>
-                                            </FormHelperText>
                                         </FormGroup>
                                     </GridItem>
 
@@ -277,9 +435,6 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                                                 inputName="retry_attempts"
                                                 widthChars={3}
                                             />
-                                            <FormHelperText>
-                                                <HelperText><HelperTextItem>Number of times to re-check and resend to unreached devices (1 to 3 attempts).</HelperTextItem></HelperText>
-                                            </FormHelperText>
                                         </FormGroup>
                                     </GridItem>
                                 </>
@@ -291,7 +446,6 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                                     label="🔄 Boot Catch-Up (Enforce schedule state if Home Assistant restarts inside an active window)"
                                     isChecked={formData.boot_catchup_enabled !== false}
                                     onChange={(_e, checked) => handleSelectChange(checked, 'boot_catchup_enabled')}
-                                    description="If enabled and Home Assistant reboots during an active daytime/heating window, the scheduler checks your devices and automatically triggers the start action if they are not already in the target state."
                                 />
                             </GridItem>
 
@@ -335,7 +489,7 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                  <GridItem span={12} className="pf-v5-u-mt-xl">
                     <Flex justifyContent={{ default: 'justifyContentSpaceBetween'}}>
                         <FlexItem>
-                            {onPrevious && <Button variant="secondary" onClick={onPrevious} isDisabled={isSaving}>Previous: Triggers & Conditions</Button>}
+                            {onPrevious && <Button variant="secondary" onClick={onPrevious} isDisabled={isSaving}>Previous: Triggers &amp; Conditions</Button>}
                         </FlexItem>
                     </Flex>
                  </GridItem>

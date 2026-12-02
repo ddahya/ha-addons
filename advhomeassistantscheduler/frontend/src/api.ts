@@ -20,10 +20,10 @@ export async function fetchEntities(domain?: string): Promise<Entity[]> {
 }
 
 export async function fetchEntityDetails(entityId: string): Promise<Entity | null> {
-    const allEntities = await fetchEntities();
-    const entity = allEntities.find(e => e.entity_id === entityId);
-    if (!entity) { return null; }
-    return entity;
+    const response = await fetch(`${API_BASE}/entities/${encodeURIComponent(entityId)}`);
+    if (response.status === 404) { return null; }
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
 }
 
 export async function fetchHaServicesCatalog(): Promise<HaServicesCatalog> {
@@ -42,6 +42,12 @@ export async function fetchScheduleTraces(scheduleId: string): Promise<TraceRunI
 
 export async function clearScheduleTraces(scheduleId: string): Promise<any> {
     const response = await fetch(`${API_BASE}/schedules/${scheduleId}/traces`, { method: 'DELETE' });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function clearManualOverride(id: string): Promise<any> {
+    const response = await fetch(`${API_BASE}/schedules/${id}/clear_override`, { method: 'POST' });
     if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
     return await response.json();
 }
@@ -168,5 +174,23 @@ export async function importSchedules(schedulesData: object, overwrite: boolean)
         body: JSON.stringify(schedulesData),
     });
     if (!response.ok) throw new Error("Failed to import schedules");
+    return await response.json();
+}
+
+export async function reloadSchedulesFromDisk(): Promise<{ message: string; count: number }> {
+    const response = await fetch(`${API_BASE}/schedules/reload`, { method: 'POST' });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({ message: 'Failed to reload schedules' }));
+        throw new Error(err.message || `HTTP error! status: ${response.status}`);
+    }
+    return await response.json();
+}
+
+export async function restartAddon(): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE}/app/restart`, { method: 'POST' });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({ message: 'Failed to restart add-on' }));
+        throw new Error(err.message || `HTTP error! status: ${response.status}`);
+    }
     return await response.json();
 }

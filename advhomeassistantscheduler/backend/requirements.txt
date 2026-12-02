@@ -1,5 +1,4 @@
-Flask>=2.2
-requests>=2.25
-schedule>=1.1 
-waitress>=2.1.2
-websocket-client>=1.6.0
+Flask>=2.2,<4
+requests>=2.25,<3
+waitress>=2.1.2,<4
+websocket-client>=1.6.0,<2

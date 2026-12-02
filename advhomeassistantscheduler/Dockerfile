@@ -1,13 +1,13 @@
 ARG BUILD_FROM=ghcr.io/hassio-addons/base:21.0.8
 
 # Stage 1: Build frontend using Node
-FROM node:18-alpine AS frontend
+FROM node:22-alpine AS frontend
 
 WORKDIR /app/frontend
 
 # Install deps and build React app
 COPY frontend/package*.json ./
-RUN npm install --progress=false
+RUN npm install --no-audit --no-fund --progress=false
 COPY frontend/ ./
 RUN npm run build
 
@@ -28,7 +28,7 @@ WORKDIR /app
 
 # Copy Python backend
 COPY backend/requirements.txt .
-RUN pip3 install -r requirements.txt
+RUN pip3 install --no-cache-dir -r requirements.txt
 COPY backend/ /app/
 
 # Copy built frontend from stage 1
