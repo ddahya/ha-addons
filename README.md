@@ -8,7 +8,7 @@ Welcome to the **Home Assistant Custom Add-ons Repository**! This repository hos
 
 | Add-on | Description | Version | Ingress |
 | :--- | :--- | :---: | :---: |
-| [**Advance Scheduler Addon**](./advhomeassistantscheduler) | Advanced reactive scheduler engine with multi-window triggers, edge detection, auto-off timers, and live HA entity diagnostics. | `1.0.0` | ✅ Yes |
+| [**Advance Scheduler Addon**](./advhomeassistantscheduler) | Visual Standard, Multi-Branch, and Adaptive automation engine with Solar Cover Tracking (eaves cutoff & daylight floor), Forecast Pre-Emptive Boost, Wind-Aware Window Guards, Smart Manual Overrides, AI Vision notifications, and live Execution Traces. | `2.0.0` | ✅ Yes |
 
 ---
 
@@ -29,3 +29,5 @@ Click the button below to add this repository directly to your Home Assistant in
 3. In the text field, paste this repository URL:
    ```text
    https://github.com/ddahya/ha-addons
+   ```
+4. Click **Add**, close the dialog, refresh the Add-on Store, and install **Advance Scheduler Addon**.
