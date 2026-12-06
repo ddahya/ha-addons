@@ -7,6 +7,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 import os
 import re
+import socket
 import logging
 import threading
 import collections
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import requests
+import urllib3
 from requests.adapters import HTTPAdapter
 
 LOG_LEVEL = logging.INFO
@@ -60,17 +62,78 @@ RUNTIME_STATE_LOCK = threading.RLock()
 TRACE_HISTORY = {}
 TRACE_LOCK = threading.RLock()
 
+def _detect_supervisor_socket():
+    """Return the Supervisor Unix domain socket path if mounted in the container."""
+    candidates = []
+    env_sock = (os.environ.get("SUPERVISOR_SOCKET") or "").strip()
+    if env_sock:
+        candidates.append(env_sock)
+    candidates.extend([
+        "/run/supervisor/supervisor.sock",
+        "/run/supervisor.sock",
+        "/run/supervisor/api.sock",
+    ])
+    for cand in candidates:
+        if cand and os.path.exists(cand):
+            return cand
+    return None
+
+
+class _UnixHTTPConnection(urllib3.connection.HTTPConnection):
+    def __init__(self, host, socket_path, **kwargs):
+        super().__init__(host, **kwargs)
+        self._socket_path = socket_path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+class _UnixHTTPConnectionPool(urllib3.connectionpool.HTTPConnectionPool):
+    def __init__(self, host, socket_path, **kwargs):
+        self._socket_path = socket_path
+        super().__init__(host, **kwargs)
+
+    def _new_conn(self):
+        timeout = self.timeout.connect_timeout if hasattr(self.timeout, "connect_timeout") else self.timeout
+        return _UnixHTTPConnection(self.host, self._socket_path, timeout=timeout)
+
+
+class UnixSocketHTTPAdapter(HTTPAdapter):
+    def __init__(self, socket_path, **kwargs):
+        self._socket_path = socket_path
+        self._unix_pool = _UnixHTTPConnectionPool(
+            "supervisor",
+            socket_path,
+            maxsize=kwargs.get("pool_maxsize", 20),
+        )
+        super().__init__(**kwargs)
+
+    def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
+        return self._unix_pool
+
+    def get_connection(self, url, proxies=None):
+        return self._unix_pool
+
+
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
+SUPERVISOR_SOCKET_PATH = _detect_supervisor_socket()
 HA_BASE_URL = "http://supervisor/core/api"
 HA_HEADERS = {
-    "Authorization": f"Bearer {SUPERVISOR_TOKEN}" if SUPERVISOR_TOKEN else "",
     "content-type": "application/json",
 }
+if SUPERVISOR_TOKEN:
+    HA_HEADERS["Authorization"] = f"Bearer {SUPERVISOR_TOKEN}"
 
 HA_SESSION = requests.Session()
 _ha_adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20)
 HA_SESSION.mount("http://", _ha_adapter)
 HA_SESSION.mount("https://", _ha_adapter)
+if SUPERVISOR_SOCKET_PATH and hasattr(socket, "AF_UNIX"):
+    _unix_adapter = UnixSocketHTTPAdapter(SUPERVISOR_SOCKET_PATH, pool_connections=10, pool_maxsize=20)
+    HA_SESSION.mount("http://supervisor", _unix_adapter)
 HA_SESSION.headers.update(HA_HEADERS)
 
 ENTITY_STATE_CACHE = {}

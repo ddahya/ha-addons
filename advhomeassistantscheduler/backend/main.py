@@ -39,6 +39,10 @@ def start_server():
     print("🚀 [STARTUP] main.py v2.0 entrypoint reached, starting initialization...", flush=True)
     try:
         log.info("Starting Advance Scheduler Engine v2.0...")
+        if state.SUPERVISOR_SOCKET_PATH:
+            log.info(f"🔌 Supervisor API transport: Unix socket ({state.SUPERVISOR_SOCKET_PATH})")
+        else:
+            log.info("🔌 Supervisor API transport: TCP (http://supervisor)")
         configured_dir = get_schedules_dir()
         log.info(f"📂 Schedules directory active: '{configured_dir}'")
         load_runtime_state()

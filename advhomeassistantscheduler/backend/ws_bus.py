@@ -2,6 +2,7 @@
 import json
 import time
 import uuid
+import socket
 import threading
 import collections
 from datetime import datetime, timezone
@@ -408,10 +409,29 @@ def start_ha_websocket():
             ws.send(json.dumps({"id": sub_id, "type": "subscribe_events", "event_type": event_type}))
 
     while True:
+        unix_sock = None
         try:
-            state.ha_ws = websocket.WebSocketApp(ws_url, on_message=on_message, on_error=on_error, on_close=on_close)
+            ws_kwargs = {"on_message": on_message, "on_error": on_error, "on_close": on_close}
+            if state.SUPERVISOR_SOCKET_PATH and hasattr(socket, "AF_UNIX"):
+                try:
+                    unix_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    unix_sock.settimeout(15)
+                    unix_sock.connect(state.SUPERVISOR_SOCKET_PATH)
+                    unix_sock.settimeout(None)
+                    ws_kwargs["socket"] = unix_sock
+                except Exception as sock_err:
+                    log.warning(f"Unix socket WS connect failed ({sock_err}); falling back to TCP.")
+                    if unix_sock:
+                        try: unix_sock.close()
+                        except Exception: pass
+                    unix_sock = None
+            state.ha_ws = websocket.WebSocketApp(ws_url, **ws_kwargs)
             state.ha_ws.run_forever(ping_interval=30, ping_timeout=10)
         except Exception as e: log.debug(f"WebSocketApp loop exception: {e}")
+        finally:
+            if unix_sock:
+                try: unix_sock.close()
+                except Exception: pass
         reconnect_attempts += 1
         sleep_duration = min(5 * reconnect_attempts, 15)
         time.sleep(sleep_duration)
