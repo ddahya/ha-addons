@@ -27,6 +27,23 @@ def record_commanded_entity(sid, eid, value):
         if isinstance(value, (int, float)):
             rt["virtual_positions"][eid] = float(value)
 
+def _is_evening_below_min_elevation(dyn):
+    """Return True when sun is setting (not rising) and already below min_sun_elevation."""
+    sun_obj = get_entity_state_obj("sun.sun")
+    sun_attrs = (sun_obj.get("attributes") or {}) if sun_obj else state.SUN_ATTRS
+    if not sun_attrs:
+        return False
+    rising = sun_attrs.get("rising")
+    ele = sun_attrs.get("elevation")
+    if rising is not False or ele is None:
+        return False
+    try:
+        min_el = float(dyn.get("min_sun_elevation") if dyn.get("min_sun_elevation") not in (None, "") else 6)
+        return float(ele) < min_el
+    except (ValueError, TypeError):
+        return False
+
+
 def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
     """Detects human manual intervention on entities controlled by Dynamic schedules."""
     if not evt_entity or not isinstance(new_state_obj, dict):
@@ -63,6 +80,9 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
                 outside_window = True
         if not outside_window and dyn.get("active_start_time") and dyn.get("active_end_time"):
             if not is_time_within_window(now_local, dyn["active_start_time"], dyn["active_end_time"]):
+                outside_window = True
+        if not outside_window and dyn.get("profile", "solar_cover") == "solar_cover":
+            if rt.get("status") != "tracking" and _is_evening_below_min_elevation(dyn):
                 outside_window = True
 
         if outside_window:
@@ -594,6 +614,23 @@ def evaluate_dynamic_schedule(sid, sched, force_run=False, trigger_reason="Dynam
                 is_in_fov = (sun_azi >= start_deg or sun_azi <= end_deg)
 
         ele_ok = (min_el <= sun_ele <= max_el)
+        sun_rising = sun_attrs.get("rising")
+        evening_standby = (
+            (sun_rising is False)
+            and (sun_ele < min_el)
+            and (rt.get("status") != "tracking")
+            and not force_run
+        )
+
+        if evening_standby:
+            calc_detail = f"Evening standby: Sun setting ({sun_ele:.1f}° < {min_el:g}°), leaving covers as-is"
+            trace.add_step("Layer 6: Solar Cover Math", "info", calc_detail)
+            rt["status"] = "idle"
+            rt["detail"] = calc_detail
+            rt["last_eval_ts"] = now_ts
+            trace.finish("skipped", calc_detail, persist=False)
+            return
+
         if not is_in_fov or not ele_ok or not new_active:
             target_pos = open_pos
             calc_detail = f"Open ({open_pos}%): InFOV={is_in_fov}, Elev={sun_ele:.1f}° ({min_el:g}°..{max_el:g}°), HysteresisActive={new_active}"
