@@ -147,8 +147,10 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
             until_ts = (now_ts + timeout_min * 60.0) if timeout_min > 0 else None
             expires_iso = datetime.fromtimestamp(until_ts, tz=timezone.utc).isoformat() if until_ts else None
             with state.RUNTIME_STATE_LOCK:
+                prev_ov = rt["manual_overrides"].get(evt_entity)
+                already_active = bool(prev_ov and (now_ts - prev_ov.get("since", 0)) < 60.0)
                 rt["manual_overrides"][evt_entity] = {
-                    "since": now_ts,
+                    "since": prev_ov.get("since", now_ts) if already_active else now_ts,
                     "until": until_ts,
                     "reason": f"Manual move ({old_val} -> {new_val})"
                 }
@@ -157,8 +159,9 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
                 rt["status"] = "manual_override"
                 rt["detail"] = f"Manual change on {evt_entity} ({old_val} -> {new_val})"
                 rt["override_expires_utc"] = expires_iso
-            save_runtime_state()
-            log.info(f"🖐️ Manual Override detected for '{evt_entity}' on '{sched.get('name')}': pausing automatic control for {int(timeout_min)}m.")
+            if not already_active:
+                save_runtime_state()
+                log.info(f"🖐️ Manual Override detected for '{evt_entity}' on '{sched.get('name')}': pausing automatic control for {int(timeout_min)}m.")
 
             # Optionally sync virtual_position_helper if configured
             v_helper = (dyn.get("virtual_position_helper") or "").strip()
@@ -493,7 +496,13 @@ def evaluate_dynamic_schedule(sid, sched, force_run=False, trigger_reason="Dynam
     # LAYER 5: UNIVERSAL HYSTERESIS + STABILITY DEBOUNCE
     # ---------------------------------------------------------
     hyst_rules = dyn.get("hysteresis_rules") or []
-    was_active = bool(rt.get("is_active", False))
+    # If resuming after a manual override, discard stale latched state from before the pause
+    if override_just_expired:
+        was_active = False
+        rt["pending_start_since"] = None
+        rt["pending_stop_since"] = None
+    else:
+        was_active = bool(rt.get("is_active", False))
     new_active = was_active
 
     if hyst_rules:

@@ -26,8 +26,8 @@ from storage import (
     get_traces_for_schedule,
     clear_traces_for_schedule,
 )
-from ha_client import get_entity_state_obj, get_current_sun_attrs, seed_entity_state_cache
-from evaluators import is_within_date_range
+from ha_client import get_entity_state, get_entity_state_obj, get_current_sun_attrs, seed_entity_state_cache
+from evaluators import is_within_date_range, is_time_within_window
 from notifications import cancel_repeat_notification
 from actions import run_scheduled_action
 from dynamic_engine import evaluate_dynamic_schedule
@@ -269,10 +269,29 @@ def api_get_schedules():
                 "override_count": len(rt.get("manual_overrides") or {})
             }
             if schedule.get("enabled", True):
-                poll_sec = max(15.0, float((schedule.get("dynamic_config") or {}).get("poll_interval_seconds") or 300))
-                last_e = float(rt.get("last_eval_ts") or time.time())
-                next_ts = max(time.time() + 5, last_e + poll_sec)
-                next_trigger_utc = datetime.fromtimestamp(next_ts, tz=timezone.utc).isoformat()
+                dyn_cfg = schedule.get("dynamic_config") or {}
+                in_active_window = True
+                if dyn_cfg.get("active_start_time") and dyn_cfg.get("active_end_time"):
+                    if not is_time_within_window(now_local, dyn_cfg["active_start_time"], dyn_cfg["active_end_time"]):
+                        in_active_window = False
+                if in_active_window and dyn_cfg.get("active_only_daylight"):
+                    if get_entity_state("sun.sun") == "below_horizon":
+                        in_active_window = False
+
+                if in_active_window:
+                    poll_sec = max(15.0, float(dyn_cfg.get("poll_interval_seconds") or 300))
+                    last_e = float(rt.get("last_eval_ts") or time.time())
+                    next_ts = max(time.time() + 5, last_e + poll_sec)
+                    next_trigger_utc = datetime.fromtimestamp(next_ts, tz=timezone.utc).isoformat()
+                elif dyn_cfg.get("active_start_time") and ":" in str(dyn_cfg.get("active_start_time")):
+                    try:
+                        sh, sm = map(int, str(dyn_cfg["active_start_time"])[:5].split(":"))
+                        next_start = now_local.replace(hour=sh, minute=sm, second=0, microsecond=0)
+                        if next_start <= now_local:
+                            next_start += timedelta(days=1)
+                        next_trigger_utc = next_start.astimezone(timezone.utc).isoformat()
+                    except Exception:
+                        next_trigger_utc = None
         elif schedule.get("enabled", True) and schedule.get("trigger_interval_active") and float(schedule.get("interval_seconds") or 0) >= 5:
             next_trigger_utc = (now_utc + timedelta(seconds=float(schedule["interval_seconds"]))).isoformat()
         elif (is_choose or is_time) and not is_event_only:
