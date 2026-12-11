@@ -82,6 +82,95 @@ def get_state_file_path():
         os.makedirs(fallback, exist_ok=True)
         return os.path.join(fallback, "runtime_state.json")
 
+def get_timers_file_path():
+    schedules_dir = get_schedules_dir()
+    parent_dir = os.path.dirname(schedules_dir) or "/data"
+    state_dir = os.path.join(parent_dir, "state")
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        return os.path.join(state_dir, "active_timers.json")
+    except Exception:
+        fallback = "/data/state"
+        os.makedirs(fallback, exist_ok=True)
+        return os.path.join(fallback, "active_timers.json")
+
+def load_persisted_timers():
+    with state.PERSISTED_TIMERS_LOCK:
+        path = get_timers_file_path()
+        default_data = {"hold_timers": {}, "auto_off_timers": {}}
+        if not os.path.exists(path):
+            return default_data
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                return default_data
+            hold = raw.get("hold_timers")
+            auto_off = raw.get("auto_off_timers")
+            return {
+                "hold_timers": hold if isinstance(hold, dict) else {},
+                "auto_off_timers": auto_off if isinstance(auto_off, dict) else {},
+            }
+        except Exception as e:
+            log.warning(f"Could not load active_timers.json: {e}")
+            return default_data
+
+def save_persisted_timers(data):
+    try:
+        with state.PERSISTED_TIMERS_LOCK:
+            path = get_timers_file_path()
+            payload = {
+                "hold_timers": data.get("hold_timers", {}) if isinstance(data, dict) else {},
+                "auto_off_timers": data.get("auto_off_timers", {}) if isinstance(data, dict) else {},
+            }
+            atomic_write_json(path, payload, indent=2)
+    except Exception as e:
+        log.debug(f"Could not persist active_timers.json: {e}")
+
+def upsert_persisted_hold_timer(key_str, entry):
+    with state.PERSISTED_TIMERS_LOCK:
+        data = load_persisted_timers()
+        data["hold_timers"][str(key_str)] = entry
+        save_persisted_timers(data)
+
+def remove_persisted_hold_timer(key_str):
+    with state.PERSISTED_TIMERS_LOCK:
+        data = load_persisted_timers()
+        if str(key_str) in data["hold_timers"]:
+            data["hold_timers"].pop(str(key_str), None)
+            save_persisted_timers(data)
+
+def upsert_persisted_auto_off_timer(schedule_id, entry):
+    with state.PERSISTED_TIMERS_LOCK:
+        data = load_persisted_timers()
+        data["auto_off_timers"][str(schedule_id)] = entry
+        save_persisted_timers(data)
+
+def remove_persisted_auto_off_timer(schedule_id):
+    with state.PERSISTED_TIMERS_LOCK:
+        data = load_persisted_timers()
+        if str(schedule_id) in data["auto_off_timers"]:
+            data["auto_off_timers"].pop(str(schedule_id), None)
+            save_persisted_timers(data)
+
+def remove_persisted_timers_for_schedule(schedule_id):
+    sid_str = str(schedule_id)
+    with state.PERSISTED_TIMERS_LOCK:
+        data = load_persisted_timers()
+        changed = False
+        if sid_str in data["auto_off_timers"]:
+            data["auto_off_timers"].pop(sid_str, None)
+            changed = True
+        stale_hold_keys = [
+            k for k, v in data["hold_timers"].items()
+            if k.startswith(f"{sid_str}::") or (isinstance(v, dict) and str(v.get("schedule_id", "")) == sid_str)
+        ]
+        for k in stale_hold_keys:
+            data["hold_timers"].pop(k, None)
+            changed = True
+        if changed:
+            save_persisted_timers(data)
+
 def load_schedules():
     schedules_dir = get_schedules_dir()
     os.makedirs(schedules_dir, exist_ok=True)
@@ -142,6 +231,7 @@ def delete_single_schedule_file(sid):
     with state.RUNTIME_STATE_LOCK:
         state.RUNTIME_STATE.pop(sid, None)
         save_runtime_state()
+    remove_persisted_timers_for_schedule(sid)
     from notifications import cancel_repeat_notification
     from ws_bus import reload_schedules_cache
     cancel_repeat_notification(sid)

@@ -7,7 +7,13 @@ from datetime import datetime, timezone
 
 import state
 from state import log
-from storage import TraceRun
+from storage import (
+    TraceRun,
+    load_schedules,
+    load_persisted_timers,
+    upsert_persisted_auto_off_timer,
+    remove_persisted_auto_off_timer,
+)
 from ha_client import (
     get_entity_state,
     get_entity_state_obj,
@@ -35,15 +41,74 @@ def get_opposite_service(start_service: str, end_service_override: str = None):
     return None
 
 
-def _auto_off_callback(schedule_id, details, service_override=None):
+def _auto_off_callback(schedule_id, details, service_override=None, trigger_desc=None):
     name = details.get("name", "N/A")
     log.info(f"⌛ Auto-off timer expired for '{name}'. Executing end action.")
+    remove_persisted_auto_off_timer(schedule_id)
+    with state.TIMER_LOCK:
+        state.ACTIVE_AUTO_OFF_TIMERS.pop(schedule_id, None)
+    desc = trigger_desc or f"Auto-off timer ({details.get('auto_off_delay')}s) expired"
     threading.Thread(
         target=run_scheduled_action,
-        args=(schedule_id, details, "end", None, "auto_off_timer", f"Auto-off timer ({details.get('auto_off_delay')}s) expired", None, service_override),
+        args=(schedule_id, details, "end", None, "auto_off_timer", desc, None, service_override),
+        kwargs={"retry_transient": True},
         daemon=True
     ).start()
-    with state.TIMER_LOCK: state.ACTIVE_AUTO_OFF_TIMERS.pop(schedule_id, None)
+
+
+def arm_auto_off_timer(schedule_id, details, delay_seconds, service_override=None, fire_at_ts=None, persist=True, trigger_desc=None):
+    now_ts = time.time()
+    target_fire_at = float(fire_at_ts) if fire_at_ts is not None else (now_ts + float(delay_seconds))
+    remaining = max(0.0, target_fire_at - now_ts)
+    if persist:
+        upsert_persisted_auto_off_timer(schedule_id, {
+            "schedule_id": schedule_id,
+            "delay_seconds": float(delay_seconds),
+            "fire_at_ts": target_fire_at,
+            "service_override": service_override,
+        })
+    with state.TIMER_LOCK:
+        if schedule_id in state.ACTIVE_AUTO_OFF_TIMERS:
+            try: state.ACTIVE_AUTO_OFF_TIMERS[schedule_id].cancel()
+            except Exception: pass
+        t = threading.Timer(remaining, _auto_off_callback, args=[schedule_id, details, service_override, trigger_desc])
+        t.daemon = True
+        state.ACTIVE_AUTO_OFF_TIMERS[schedule_id] = t
+        t.start()
+    return remaining
+
+
+def restore_persisted_auto_off_timers(schedules_dict=None):
+    persisted = load_persisted_timers().get("auto_off_timers", {})
+    if not persisted:
+        return 0
+    if schedules_dict is None:
+        schedules_dict = load_schedules()
+    now_ts = time.time()
+    restored = 0
+    for sid, entry in list(persisted.items()):
+        if not isinstance(entry, dict):
+            remove_persisted_auto_off_timer(sid)
+            continue
+        sched = schedules_dict.get(sid)
+        if not sched or not sched.get("enabled", True):
+            remove_persisted_auto_off_timer(sid)
+            continue
+        fire_at_ts = float(entry.get("fire_at_ts") or 0)
+        if fire_at_ts <= 0 or (now_ts - fire_at_ts) > state.PERSISTED_TIMER_MAX_AGE_SECONDS:
+            remove_persisted_auto_off_timer(sid)
+            continue
+        delay_sec = float(entry.get("delay_seconds") or sched.get("auto_off_delay") or 0)
+        service_ovr = entry.get("service_override")
+        remaining = max(0.0, fire_at_ts - now_ts)
+        if remaining <= 0:
+            log.info(f"🔄 Restored overdue auto-off timer for '{sched.get('name', sid)}' -> firing immediately.")
+            _auto_off_callback(sid, sched, service_override=service_ovr, trigger_desc="Restored overdue auto-off timer after reboot")
+        else:
+            log.info(f"🔄 Restored auto-off timer for '{sched.get('name', sid)}' -> firing in {remaining:.0f}s.")
+            arm_auto_off_timer(sid, sched, delay_sec, service_override=service_ovr, fire_at_ts=fire_at_ts, persist=False, trigger_desc=f"Restored auto-off timer ({delay_sec:g}s) expired")
+        restored += 1
+    return restored
 
 def sort_entities_by_master_order(entity_list, master_entities_str):
     if not entity_list or not master_entities_str: return entity_list
@@ -87,7 +152,7 @@ def entity_matches_target_state(state_obj, target_state):
         return False
     return curr_state == target_state.lower()
 
-def execute_single_action(domain, service_call, entity_ids, details_dict, which="start", context_vars=None, trace=None, silent=False):
+def execute_single_action(domain, service_call, entity_ids, details_dict, which="start", context_vars=None, trace=None, silent=False, retry_transient=False):
     data_base = {}
     if service_call == "set_cover_position" and details_dict.get("position") not in (None, ""):
         data_base["position"] = details_dict["position"]
@@ -109,7 +174,7 @@ def execute_single_action(domain, service_call, entity_ids, details_dict, which=
     resp_var_name = (details_dict.get("response_variable") or "").strip()
 
     if not entity_ids:
-        ok, svc_resp = call_home_assistant_service(domain, service_call, data_base, return_response=return_resp, trace=trace, silent=silent)
+        ok, svc_resp = call_home_assistant_service(domain, service_call, data_base, return_response=return_resp, trace=trace, silent=silent, retry_transient=retry_transient)
         if ok and svc_resp and resp_var_name and context_vars is not None:
             ai_txt, ai_ttl = extract_ai_text_and_title(svc_resp)
             context_vars[resp_var_name] = ai_txt
@@ -121,7 +186,7 @@ def execute_single_action(domain, service_call, entity_ids, details_dict, which=
 
     for idx, entity_id in enumerate(entity_ids):
         if idx > 0: time.sleep(0.25)
-        ok, svc_resp = call_home_assistant_service(domain, service_call, {**data_base, "entity_id": entity_id}, return_response=return_resp, trace=trace, silent=silent)
+        ok, svc_resp = call_home_assistant_service(domain, service_call, {**data_base, "entity_id": entity_id}, return_response=return_resp, trace=trace, silent=silent, retry_transient=retry_transient)
         if ok and svc_resp and resp_var_name and context_vars is not None:
             ai_txt, ai_ttl = extract_ai_text_and_title(svc_resp)
             context_vars[resp_var_name] = ai_txt
@@ -130,7 +195,7 @@ def execute_single_action(domain, service_call, entity_ids, details_dict, which=
             context_vars[f"{resp_var_name}.data"] = ai_txt
             context_vars["ai_response"] = ai_txt
 
-def dispatch_scheduled_action_with_random_delay(schedule_id, details, which="start", custom_entities=None, trace=None, service_override=None, end_service_override=None):
+def dispatch_scheduled_action_with_random_delay(schedule_id, details, which="start", custom_entities=None, trace=None, service_override=None, end_service_override=None, retry_transient=False):
     random_window_min = details.get("random_window")
     try: rw_float = float(random_window_min) if random_window_min not in (None, "") else 0.0
     except (ValueError, TypeError): rw_float = 0.0
@@ -139,13 +204,13 @@ def dispatch_scheduled_action_with_random_delay(schedule_id, details, which="sta
         delay_sec = random.uniform(0, rw_float * 60.0)
         log.info(f"🎲 Random delay window active for '{details.get('name', 'N/A')}': delaying {which} execution by {delay_sec:.1f}s (max {rw_float}m).")
         if trace: trace.add_step("Random Delay Window", "info", f"Delayed execution by {delay_sec:.1f}s (window: {rw_float}m)")
-        t = threading.Timer(delay_sec, run_scheduled_action, args=(schedule_id, details, which, custom_entities, "random_delay", "", trace, service_override, end_service_override))
+        t = threading.Timer(delay_sec, run_scheduled_action, args=(schedule_id, details, which, custom_entities, "random_delay", "", trace, service_override, end_service_override), kwargs={"retry_transient": retry_transient})
         t.daemon = True
         t.start()
     else:
-        threading.Thread(target=run_scheduled_action, args=(schedule_id, details, which, custom_entities, "scheduled", "", trace, service_override, end_service_override), daemon=True).start()
+        threading.Thread(target=run_scheduled_action, args=(schedule_id, details, which, custom_entities, "scheduled", "", trace, service_override, end_service_override), kwargs={"retry_transient": retry_transient}, daemon=True).start()
 
-def run_scheduled_action(schedule_id, details, which="start", custom_entities=None, trigger_type="scheduled", trigger_desc="", trace: TraceRun = None, service_override=None, end_service_override=None, is_deferred_execution=False):
+def run_scheduled_action(schedule_id, details, which="start", custom_entities=None, trigger_type="scheduled", trigger_desc="", trace: TraceRun = None, service_override=None, end_service_override=None, is_deferred_execution=False, retry_transient=False):
     name = details.get("name", "N/A")
     silent_log = bool(details.get("silent_log", False))
     trigger_dt_utc = datetime.now(timezone.utc)
@@ -247,7 +312,7 @@ def run_scheduled_action(schedule_id, details, which="start", custom_entities=No
     if service_call and "." in service_call and not is_dummy_notify:
         if safe_entity_ids or not entity_ids:
             domain, svc = service_call.split(".", 1)
-            execute_single_action(domain, svc, safe_entity_ids, details, which=which, context_vars=context_vars, trace=trace, silent=silent_log)
+            execute_single_action(domain, svc, safe_entity_ids, details, which=which, context_vars=context_vars, trace=trace, silent=silent_log, retry_transient=retry_transient)
 
     # Additional Action Sequence
     additional = details.get("additional_actions") or []
@@ -287,14 +352,8 @@ def run_scheduled_action(schedule_id, details, which="start", custom_entities=No
     # Auto-off Delay
     auto_off_delay = details.get("auto_off_delay")
     if not is_deferred_execution and which == "start" and auto_off_delay and isinstance(auto_off_delay, (int, float)) and auto_off_delay > 0:
-        with state.TIMER_LOCK:
-            if schedule_id in state.ACTIVE_AUTO_OFF_TIMERS:
-                try: state.ACTIVE_AUTO_OFF_TIMERS[schedule_id].cancel()
-                except Exception: pass
-            t = threading.Timer(float(auto_off_delay), _auto_off_callback, args=[schedule_id, details, service_override])
-            state.ACTIVE_AUTO_OFF_TIMERS[schedule_id] = t
-            t.start()
-            trace.add_step("Auto-Off Timer", "info", f"Started {auto_off_delay}s auto-off countdown")
+        arm_auto_off_timer(schedule_id, details, float(auto_off_delay), service_override=service_override, persist=True)
+        trace.add_step("Auto-Off Timer", "info", f"Started {auto_off_delay}s auto-off countdown")
 
     # State Verification & Retry Engine
     enable_retry = bool(details.get("enable_retry"))

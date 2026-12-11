@@ -1,6 +1,7 @@
 """Home Assistant REST API client, entity state cache, templates, and service calls."""
 import re
 import json
+import time
 import requests
 
 import state
@@ -89,7 +90,15 @@ def evaluate_ha_template(template_string: str, extra_vars: dict = None) -> bool:
     rendered = evaluate_ha_template_str(template_string, extra_vars=extra_vars)
     return rendered.strip().lower() in ("true", "on", "1", "yes")
 
-def call_home_assistant_service(domain, service, data=None, return_response=False, trace=None, silent=False):
+def _is_transient_ha_error(exc):
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code in (502, 503, 504)
+    return False
+
+
+def call_home_assistant_service(domain, service, data=None, return_response=False, trace=None, silent=False, retry_transient=False, max_wait_seconds=180.0, retry_interval=15.0):
     if not state.SUPERVISOR_TOKEN:
         if trace: trace.add_step(f"Service {domain}.{service}", "error", "Missing SUPERVISOR_TOKEN")
         return False, None
@@ -102,38 +111,52 @@ def call_home_assistant_service(domain, service, data=None, return_response=Fals
     if not silent:
         log.debug(f"Sending service call {domain}.{service} (return_response={return_response}) with payload: {json.dumps(payload)}")
 
-    try:
-        resp = state.HA_SESSION.post(url, json=payload, timeout=45 if return_response else 15)
-        resp.raise_for_status()
-        resp_json = None
-        try: resp_json = resp.json()
-        except Exception: resp_json = None
+    deadline = (time.monotonic() + float(max_wait_seconds)) if retry_transient else 0.0
+    attempt = 0
 
-        service_resp = None
-        if isinstance(resp_json, dict) and "service_response" in resp_json:
-            service_resp = resp_json["service_response"]
-        elif isinstance(resp_json, dict):
-            service_resp = resp_json
-
-        if trace:
-            trace.add_step(
-                f"Service Call: {domain}.{service}",
-                "pass",
-                f"Target: {payload.get('entity_id', 'service-level')}",
-                data={"payload": payload, "service_response": service_resp} if service_resp else {"payload": payload}
-            )
-        return True, service_resp
-    except requests.RequestException as e:
-        err_detail = str(e)
+    while True:
+        attempt += 1
         try:
-            if e.response is not None and e.response.text:
-                err_detail = f"{e} - {e.response.text}"
-        except Exception:
-            pass
-        log.error(f"Error calling service {domain}.{service}: {err_detail}")
-        if trace:
-            trace.add_step(f"Service Call: {domain}.{service}", "error", err_detail, data={"payload": payload})
-        return False, None
+            resp = state.HA_SESSION.post(url, json=payload, timeout=45 if return_response else 15)
+            resp.raise_for_status()
+            resp_json = None
+            try: resp_json = resp.json()
+            except Exception: resp_json = None
+
+            service_resp = None
+            if isinstance(resp_json, dict) and "service_response" in resp_json:
+                service_resp = resp_json["service_response"]
+            elif isinstance(resp_json, dict):
+                service_resp = resp_json
+
+            if trace:
+                detail = f"Target: {payload.get('entity_id', 'service-level')}"
+                if attempt > 1:
+                    detail += f" (succeeded on retry #{attempt})"
+                trace.add_step(
+                    f"Service Call: {domain}.{service}",
+                    "pass",
+                    detail,
+                    data={"payload": payload, "service_response": service_resp} if service_resp else {"payload": payload}
+                )
+            return True, service_resp
+        except requests.RequestException as e:
+            err_detail = str(e)
+            try:
+                if e.response is not None and e.response.text:
+                    err_detail = f"{e} - {e.response.text}"
+            except Exception:
+                pass
+            if retry_transient and _is_transient_ha_error(e) and time.monotonic() < deadline:
+                sleep_for = min(float(retry_interval), max(0.0, deadline - time.monotonic()))
+                log.warning(f"⏳ Transient HA error calling {domain}.{service} (attempt {attempt}): {err_detail}. Retrying in {sleep_for:.0f}s...")
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+                continue
+            log.error(f"Error calling service {domain}.{service}: {err_detail}")
+            if trace:
+                trace.add_step(f"Service Call: {domain}.{service}", "error", err_detail, data={"payload": payload})
+            return False, None
 
 
 def get_current_sun_attrs():

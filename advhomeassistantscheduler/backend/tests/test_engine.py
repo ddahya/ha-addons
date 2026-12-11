@@ -283,5 +283,183 @@ class TestSecurityGuards(unittest.TestCase):
         self.assertEqual(resp.status_code, 400)
 
 
+class TestRebootProofTimers(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_env = os.environ.get("SCHEDULES_DIR")
+        os.environ["SCHEDULES_DIR"] = os.path.join(self._tmp.name, "schedules")
+        os.makedirs(os.environ["SCHEDULES_DIR"], exist_ok=True)
+        import state
+        self._orig_options = state.OPTIONS_FILE
+        state.OPTIONS_FILE = os.path.join(self._tmp.name, "nonexistent_options.json")
+
+    def tearDown(self):
+        import state
+        with state.PENDING_TRIGGER_LOCK:
+            for t in state.PENDING_TRIGGER_TIMERS.values():
+                try: t.cancel()
+                except Exception: pass
+            state.PENDING_TRIGGER_TIMERS.clear()
+        with state.TIMER_LOCK:
+            for t in state.ACTIVE_AUTO_OFF_TIMERS.values():
+                try: t.cancel()
+                except Exception: pass
+            state.ACTIVE_AUTO_OFF_TIMERS.clear()
+        state.OPTIONS_FILE = self._orig_options
+        if self._orig_env is None:
+            os.environ.pop("SCHEDULES_DIR", None)
+        else:
+            os.environ["SCHEDULES_DIR"] = self._orig_env
+        self._tmp.cleanup()
+
+    def test_unavailable_blip_does_not_cancel_hold_timer(self):
+        import ws_bus
+        self.assertFalse(ws_bus.should_cancel_hold_timer("unavailable", "==", "off"))
+        self.assertFalse(ws_bus.should_cancel_hold_timer("unknown", "==", "off"))
+        self.assertFalse(ws_bus.should_cancel_hold_timer("", "==", "off"))
+        self.assertFalse(ws_bus.should_cancel_hold_timer("off", "==", "off"))
+        self.assertTrue(ws_bus.should_cancel_hold_timer("on", "==", "off"))
+
+    def test_hold_timer_persists_and_restores_remaining_and_overdue(self):
+        import time as _time
+        import storage, ws_bus
+
+        sched = {
+            "id": "bath-fan-auto-off",
+            "enabled": True,
+            "name": "Bath Fan Auto-Off",
+            "service": "fan.turn_off",
+            "entities": "fan.bath",
+        }
+        fired = []
+        orig_get_state = ws_bus.get_entity_state
+        orig_eval = ws_bus.evaluate_and_dispatch_device_trigger
+        try:
+            # 1) Arm and verify persisted
+            ws_bus.arm_hold_timer(
+                "bath-fan-auto-off", sched, "rule-1", 600,
+                "light.bath", "==", "off", "light.bath: on -> off",
+                {"trigger_entity": "light.bath"}, None, persist=True
+            )
+            saved = storage.load_persisted_timers()
+            self.assertIn("bath-fan-auto-off::rule-1", saved["hold_timers"])
+
+            # Cancel in-memory to simulate reboot, make it overdue, and restore while light is still off
+            import state
+            with state.PENDING_TRIGGER_LOCK:
+                state.PENDING_TRIGGER_TIMERS.pop(("bath-fan-auto-off", "rule-1")).cancel()
+            saved["hold_timers"]["bath-fan-auto-off::rule-1"]["fire_at_ts"] = _time.time() - 5.0
+            storage.save_persisted_timers(saved)
+
+            evt = threading.Event()
+            ws_bus.get_entity_state = lambda eid: "off"
+            def fake_eval(sid, sdata, ents, tr, trigger_vars=None, retry_transient=False):
+                fired.append((sid, retry_transient))
+                evt.set()
+                return True
+            ws_bus.evaluate_and_dispatch_device_trigger = fake_eval
+
+            count = ws_bus.restore_persisted_hold_timers({"bath-fan-auto-off": sched})
+            self.assertEqual(count, 1)
+            self.assertTrue(evt.wait(timeout=2.0))
+            self.assertEqual(fired, [("bath-fan-auto-off", True)])
+            self.assertEqual(storage.load_persisted_timers()["hold_timers"], {})
+        finally:
+            ws_bus.get_entity_state = orig_get_state
+            ws_bus.evaluate_and_dispatch_device_trigger = orig_eval
+
+    def test_hold_timer_discarded_if_entity_exited_state_while_offline(self):
+        import time as _time
+        import storage, ws_bus
+
+        sched = {"id": "bath-fan-auto-off", "enabled": True, "name": "Bath Fan Auto-Off"}
+        storage.upsert_persisted_hold_timer("bath-fan-auto-off::rule-1", {
+            "schedule_id": "bath-fan-auto-off",
+            "rule_id": "rule-1",
+            "entity_id": "light.bath",
+            "operator": "==",
+            "to_state": "off",
+            "duration_seconds": 1200,
+            "fire_at_ts": _time.time() + 300,
+        })
+        orig_get_state = ws_bus.get_entity_state
+        try:
+            # Light was turned back ON while HA was rebooting -> timer should be discarded
+            ws_bus.get_entity_state = lambda eid: "on"
+            count = ws_bus.restore_persisted_hold_timers({"bath-fan-auto-off": sched})
+            self.assertEqual(count, 0)
+            self.assertEqual(storage.load_persisted_timers()["hold_timers"], {})
+        finally:
+            ws_bus.get_entity_state = orig_get_state
+
+    def test_auto_off_timer_persists_and_restores_overdue(self):
+        import time as _time
+        import storage, actions
+
+        sched = {"id": "floodlight", "enabled": True, "name": "Floodlight", "service": "light.turn_on", "auto_off_delay": 60}
+        storage.upsert_persisted_auto_off_timer("floodlight", {
+            "schedule_id": "floodlight",
+            "delay_seconds": 60,
+            "fire_at_ts": _time.time() - 10,
+            "service_override": None,
+        })
+        called = []
+        evt = threading.Event()
+        orig_run = actions.run_scheduled_action
+        try:
+            def fake_run(sid, details, which="start", *args, **kwargs):
+                called.append((sid, which, kwargs.get("retry_transient")))
+                evt.set()
+            actions.run_scheduled_action = fake_run
+            count = actions.restore_persisted_auto_off_timers({"floodlight": sched})
+            self.assertEqual(count, 1)
+            self.assertTrue(evt.wait(timeout=2.0))
+            self.assertEqual(called, [("floodlight", "end", True)])
+            self.assertEqual(storage.load_persisted_timers()["auto_off_timers"], {})
+        finally:
+            actions.run_scheduled_action = orig_run
+
+    def test_call_service_retries_transient_ha_restart_error(self):
+        import requests
+        import state, ha_client
+
+        orig_token = state.SUPERVISOR_TOKEN
+        orig_post = state.HA_SESSION.post
+        attempts = {"n": 0}
+
+        class FakeResp:
+            def __init__(self, code):
+                self.status_code = code
+                self.text = "ok"
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    err = requests.HTTPError(f"{self.status_code} Server Error")
+                    err.response = self
+                    raise err
+            def json(self):
+                return {}
+
+        def flaky_post(url, json=None, timeout=None):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise requests.ConnectionError("HA Core restarting")
+            if attempts["n"] == 2:
+                return FakeResp(502)
+            return FakeResp(200)
+
+        try:
+            state.SUPERVISOR_TOKEN = "test-token"
+            state.HA_SESSION.post = flaky_post
+            ok, _ = ha_client.call_home_assistant_service(
+                "fan", "turn_off", {"entity_id": "fan.bath"},
+                retry_transient=True, max_wait_seconds=2.0, retry_interval=0.01
+            )
+            self.assertTrue(ok)
+            self.assertEqual(attempts["n"], 3)
+        finally:
+            state.SUPERVISOR_TOKEN = orig_token
+            state.HA_SESSION.post = orig_post
+
+
 if __name__ == "__main__":
     unittest.main()

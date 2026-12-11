@@ -6,11 +6,20 @@ import socket
 import threading
 import collections
 from datetime import datetime, timezone
-import websocket
+try:
+    import websocket
+except ImportError:
+    websocket = None
 
 import state
 from state import log
-from storage import TraceRun, load_schedules
+from storage import (
+    TraceRun,
+    load_schedules,
+    load_persisted_timers,
+    upsert_persisted_hold_timer,
+    remove_persisted_hold_timer,
+)
 from ha_client import get_entity_state, seed_entity_state_cache, evaluate_ha_template
 from evaluators import (
     is_subset,
@@ -28,8 +37,182 @@ from notifications import clear_active_notification
 from actions import run_scheduled_action, dispatch_scheduled_action_with_random_delay
 from dynamic_engine import check_manual_override_event, evaluate_dynamic_schedule
 
+TRANSIENT_UNAVAILABLE_STATES = ("unavailable", "unknown", "")
+
+
+def _hold_timer_persist_key(sid, rule_id):
+    return f"{sid}::{rule_id}"
+
+
+def should_cancel_hold_timer(new_state_val, op, tgt_val):
+    norm_new = str(new_state_val or "").strip().lower()
+    norm_tgt = str(tgt_val or "").strip().lower()
+    if norm_new in TRANSIENT_UNAVAILABLE_STATES and norm_tgt not in TRANSIENT_UNAVAILABLE_STATES:
+        return False
+    return not rule_eval(op, norm_new, norm_tgt)
+
+
+def cancel_hold_timer(sid, rule_id):
+    t_key = (sid, rule_id)
+    with state.PENDING_TRIGGER_LOCK:
+        t = state.PENDING_TRIGGER_TIMERS.pop(t_key, None)
+        if t is not None:
+            try: t.cancel()
+            except Exception: pass
+    remove_persisted_hold_timer(_hold_timer_persist_key(sid, rule_id))
+
+
+def evaluate_and_dispatch_device_trigger(schedule_id, schedule_data, default_entities, tr_run, trigger_vars=None, retry_transient=False):
+    target_now_local = datetime.now(timezone.utc).astimezone()
+    target_entities = default_entities
+    service_override = None
+    t_vars = trigger_vars or {}
+
+    if schedule_data.get("use_choose_mode") and schedule_data.get("choose_options"):
+        matched_branch = None
+        for opt in schedule_data.get("choose_options", []):
+            if not isinstance(opt, dict): continue
+            if evaluate_workday_and_calendar_filters(schedule_data, cond_override=opt, target_dt=target_now_local, trace=tr_run, check_runtime_conditions=True):
+                matched_branch = opt
+                break
+        if not matched_branch:
+            tr_run.finish("skipped", "No Choose branch conditions matched")
+            return False
+        target_entities = matched_branch.get("entities") or target_entities
+        service_override = matched_branch.get("service")
+        tr_run.add_step("Choose Branch Matched", "pass", f"Branch '{matched_branch.get('name')}' selected")
+    else:
+        if not evaluate_workday_and_calendar_filters(schedule_data, target_dt=target_now_local, trace=tr_run, check_runtime_conditions=True):
+            tr_run.finish("skipped", "Workday, Calendar, or Sensor Conditions not met")
+            return False
+
+    if not evaluate_cooldown_rate_limit(schedule_id, schedule_data, trace=tr_run):
+        tr_run.finish("skipped", "Skipped due to active cooldown throttle")
+        return False
+
+    if not schedule_data.get("use_choose_mode") and schedule_data.get("condition") and not evaluate_ha_template(schedule_data["condition"], extra_vars=t_vars):
+        tr_run.add_step("Global Template Condition", "fail", schedule_data.get("condition"))
+        tr_run.finish("skipped", "Global template condition evaluated to False")
+        return False
+
+    dispatch_scheduled_action_with_random_delay(
+        schedule_id,
+        schedule_data,
+        "start",
+        target_entities,
+        trace=tr_run,
+        service_override=service_override,
+        retry_transient=retry_transient,
+    )
+    return True
+
+
+def arm_hold_timer(sid, sched, rule_id, hold_duration_sec, entity_id, operator, to_state, trigger_desc, trigger_vars, trigger_specific_entities, trace=None, fire_at_ts=None, persist=True):
+    now_ts = time.time()
+    target_fire_at = float(fire_at_ts) if fire_at_ts is not None else (now_ts + float(hold_duration_sec))
+    remaining = max(0.0, target_fire_at - now_ts)
+    t_key = (sid, rule_id)
+    p_key = _hold_timer_persist_key(sid, rule_id)
+
+    if persist:
+        upsert_persisted_hold_timer(p_key, {
+            "schedule_id": sid,
+            "rule_id": rule_id,
+            "entity_id": entity_id,
+            "operator": operator,
+            "to_state": to_state,
+            "duration_seconds": float(hold_duration_sec),
+            "fire_at_ts": target_fire_at,
+            "trigger_desc": trigger_desc,
+            "trigger_vars": dict(trigger_vars or {}),
+            "trigger_specific_entities": trigger_specific_entities,
+        })
+
+    if trace is None:
+        trace = TraceRun(sid, sched.get("name", "N/A"), "restored_hold_timer", trigger_desc, "start")
+        trace.variables.update(trigger_vars or {})
+
+    def _fire_after_hold(key=t_key, persist_key=p_key, tr_run=trace, dur=hold_duration_sec, s_id=sid, s_data=sched, ents=trigger_specific_entities, t_vars=dict(trigger_vars or {})):
+        with state.PENDING_TRIGGER_LOCK:
+            state.PENDING_TRIGGER_TIMERS.pop(key, None)
+        remove_persisted_hold_timer(persist_key)
+        tr_run.add_step("Hold-For Complete", "pass", f"State held continuously for {dur:g}s")
+        evaluate_and_dispatch_device_trigger(s_id, s_data, ents, tr_run, trigger_vars=t_vars, retry_transient=True)
+
+    with state.PENDING_TRIGGER_LOCK:
+        if t_key in state.PENDING_TRIGGER_TIMERS:
+            try: state.PENDING_TRIGGER_TIMERS[t_key].cancel()
+            except Exception: pass
+        t = threading.Timer(remaining, _fire_after_hold)
+        t.daemon = True
+        state.PENDING_TRIGGER_TIMERS[t_key] = t
+        t.start()
+    return remaining
+
+
+def restore_persisted_hold_timers(schedules_dict=None):
+    persisted = load_persisted_timers().get("hold_timers", {})
+    if not persisted:
+        return 0
+    if schedules_dict is None:
+        schedules_dict = load_schedules()
+    now_ts = time.time()
+    restored = 0
+    for p_key, entry in list(persisted.items()):
+        if not isinstance(entry, dict):
+            remove_persisted_hold_timer(p_key)
+            continue
+        sid = entry.get("schedule_id")
+        rule_id = entry.get("rule_id")
+        entity_id = entry.get("entity_id")
+        sched = schedules_dict.get(sid)
+        if not sched or not sched.get("enabled", True) or not rule_id or not entity_id:
+            remove_persisted_hold_timer(p_key)
+            continue
+        fire_at_ts = float(entry.get("fire_at_ts") or 0)
+        if fire_at_ts <= 0 or (now_ts - fire_at_ts) > state.PERSISTED_TIMER_MAX_AGE_SECONDS:
+            remove_persisted_hold_timer(p_key)
+            continue
+
+        op = entry.get("operator", "==")
+        to_state = str(entry.get("to_state", "")).strip().lower()
+        curr_state = get_entity_state(entity_id)
+        if not rule_eval(op, curr_state, to_state):
+            log.info(f"🔄 Discarding persisted hold timer for '{sched.get('name', sid)}' ({entity_id} is now '{curr_state}', no longer {op} '{to_state}').")
+            remove_persisted_hold_timer(p_key)
+            continue
+
+        dur = float(entry.get("duration_seconds") or 0)
+        trigger_desc = entry.get("trigger_desc") or f"Restored hold timer for {entity_id} ({op} '{to_state}')"
+        trigger_vars = entry.get("trigger_vars") or {"trigger_entity": entity_id, "trigger_state": curr_state}
+        trigger_specific_entities = entry.get("trigger_specific_entities")
+        remaining = max(0.0, fire_at_ts - now_ts)
+
+        tr_run = TraceRun(sid, sched.get("name", "N/A"), "restored_hold_timer", trigger_desc, "start")
+        tr_run.variables.update(trigger_vars)
+        tr_run.add_step("Timer Restored After Reboot", "info", f"{entity_id} is still '{curr_state}' ({remaining:.0f}s remaining)")
+
+        if remaining <= 0:
+            log.info(f"🔄 Restored overdue hold timer for '{sched.get('name', sid)}' ({entity_id} still '{curr_state}') -> firing immediately.")
+            remove_persisted_hold_timer(p_key)
+            tr_run.add_step("Hold-For Complete", "pass", f"Overdue hold timer ({dur:g}s) fired after reboot")
+            state.EVENT_EXECUTOR.submit(
+                evaluate_and_dispatch_device_trigger,
+                sid, sched, trigger_specific_entities, tr_run, trigger_vars, True
+            )
+        else:
+            log.info(f"🔄 Restored hold timer for '{sched.get('name', sid)}' ({entity_id} still '{curr_state}') -> firing in {remaining:.0f}s.")
+            arm_hold_timer(
+                sid, sched, rule_id, dur, entity_id, op, to_state,
+                trigger_desc, trigger_vars, trigger_specific_entities,
+                trace=tr_run, fire_at_ts=fire_at_ts, persist=False
+            )
+        restored += 1
+    return restored
+
+
 def start_ha_websocket():
-    if not state.SUPERVISOR_TOKEN: return
+    if not state.SUPERVISOR_TOKEN or websocket is None: return
 
     ws_url = state.HA_BASE_URL.replace("http://", "ws://").replace("https://", "wss://").replace("/core/api", "/core/websocket")
     was_connected = False
@@ -253,15 +436,11 @@ def start_ha_websocket():
                         exited_any_rule = False
                         for rule in [t for t in all_configured_dev_triggers if t.get("entity_id") == evt_entity]:
                             r_id = rule.get("id")
-                            t_key = (sid, r_id)
                             op = rule.get("operator", "==")
                             tgt_val = str(rule.get("to_state", "")).strip().lower()
-                            if not rule_eval(op, new_state_val, tgt_val):
+                            if should_cancel_hold_timer(new_state_val, op, tgt_val):
                                 exited_any_rule = True
-                                with state.PENDING_TRIGGER_LOCK:
-                                    if t_key in state.PENDING_TRIGGER_TIMERS:
-                                        state.PENDING_TRIGGER_TIMERS[t_key].cancel()
-                                        del state.PENDING_TRIGGER_TIMERS[t_key]
+                                cancel_hold_timer(sid, r_id)
 
                         if exited_any_rule:
                             # If all trigger rules are now clear, cancel repeat notifications & auto-clear alert banner
@@ -275,6 +454,8 @@ def start_ha_websocket():
                             state.EVENT_EXECUTOR.submit(_check_clear_notif)
 
                         matching_rules = [t for t in active_dev_triggers if t.get("entity_id") == evt_entity]
+                        matched_rule_op = "=="
+                        matched_rule_to_state = ""
                         if matching_rules:
                             has_edge_transition = any(is_rule_edge_trigger(rule, old_state_val, new_state_val) for rule in matching_rules)
                             if has_edge_transition:
@@ -282,6 +463,8 @@ def start_ha_websocket():
                                 if matched_rule:
                                     matched_rule_id = matched_rule.get("id")
                                     hold_duration_sec = float(matched_rule.get("duration_seconds") or 0)
+                                    matched_rule_op = matched_rule.get("operator", "==")
+                                    matched_rule_to_state = str(matched_rule.get("to_state", "")).strip().lower()
                                     if matched_rule.get("entities"):
                                         trigger_specific_entities = matched_rule.get("entities")
                                     trigger_desc = f"{evt_entity}: '{old_state_val}' -> '{new_state_val}'"
@@ -335,54 +518,27 @@ def start_ha_websocket():
                             trace.finish("skipped", "Outside configured date range")
                             continue
 
-                        def _evaluate_and_dispatch(schedule_id=sid, schedule_data=sched, default_entities=trigger_specific_entities, tr_run=trace):
-                            target_now_local = datetime.now(timezone.utc).astimezone()
-                            target_entities = default_entities
-                            service_override = None
-
-                            if schedule_data.get("use_choose_mode") and schedule_data.get("choose_options"):
-                                matched_branch = None
-                                for opt in schedule_data.get("choose_options", []):
-                                    if not isinstance(opt, dict): continue
-                                    if evaluate_workday_and_calendar_filters(schedule_data, cond_override=opt, target_dt=target_now_local, trace=tr_run, check_runtime_conditions=True):
-                                        matched_branch = opt
-                                        break
-                                if not matched_branch:
-                                    tr_run.finish("skipped", "No Choose branch conditions matched")
-                                    return
-                                target_entities = matched_branch.get("entities") or target_entities
-                                service_override = matched_branch.get("service")
-                                tr_run.add_step("Choose Branch Matched", "pass", f"Branch '{matched_branch.get('name')}' selected")
-                            else:
-                                if not evaluate_workday_and_calendar_filters(schedule_data, target_dt=target_now_local, trace=tr_run, check_runtime_conditions=True):
-                                    tr_run.finish("skipped", "Workday, Calendar, or Sensor Conditions not met")
-                                    return
-
-                            if not evaluate_cooldown_rate_limit(schedule_id, schedule_data, trace=tr_run):
-                                tr_run.finish("skipped", "Skipped due to active cooldown throttle")
-                                return
-
-                            if not schedule_data.get("use_choose_mode") and schedule_data.get("condition") and not evaluate_ha_template(schedule_data["condition"], extra_vars=trigger_vars):
-                                tr_run.add_step("Global Template Condition", "fail", schedule_data.get("condition"))
-                                tr_run.finish("skipped", "Global template condition evaluated to False")
-                                return
-
-                            dispatch_scheduled_action_with_random_delay(schedule_id, schedule_data, "start", target_entities, trace=tr_run, service_override=service_override)
-
                         if hold_duration_sec > 0 and matched_rule_id:
-                            t_key = (sid, matched_rule_id)
                             trace.add_step("Hold-For Debounce Timer", "info", f"Waiting {hold_duration_sec}s for continuous state before evaluating branches and actions")
-                            def _fire_after_hold(key=t_key, tr_run=trace, dur=hold_duration_sec):
-                                with state.PENDING_TRIGGER_LOCK: state.PENDING_TRIGGER_TIMERS.pop(key, None)
-                                tr_run.add_step("Hold-For Complete", "pass", f"State held continuously for {dur:g}s")
-                                _evaluate_and_dispatch(tr_run=tr_run)
-                            with state.PENDING_TRIGGER_LOCK:
-                                if t_key in state.PENDING_TRIGGER_TIMERS: state.PENDING_TRIGGER_TIMERS[t_key].cancel()
-                                t = threading.Timer(hold_duration_sec, _fire_after_hold)
-                                state.PENDING_TRIGGER_TIMERS[t_key] = t
-                                t.start()
+                            arm_hold_timer(
+                                sid,
+                                sched,
+                                matched_rule_id,
+                                hold_duration_sec,
+                                evt_entity,
+                                matched_rule_op,
+                                matched_rule_to_state,
+                                trigger_desc,
+                                trigger_vars,
+                                trigger_specific_entities,
+                                trace=trace,
+                                persist=True,
+                            )
                         else:
-                            state.EVENT_EXECUTOR.submit(_evaluate_and_dispatch)
+                            state.EVENT_EXECUTOR.submit(
+                                evaluate_and_dispatch_device_trigger,
+                                sid, sched, trigger_specific_entities, trace, trigger_vars, False
+                            )
 
         except Exception as e: log.error(f"Error handling websocket message: {e}")
 
