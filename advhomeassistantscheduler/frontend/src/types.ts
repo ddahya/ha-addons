@@ -397,6 +397,11 @@ export interface Schedule {
     end_sun_event?: 'sunrise' | 'sunset' | '';
     end_sun_offset?: string;
     next_trigger_utc?: string | null;
+    active_timer?: {
+        type: 'hold' | 'auto_off';
+        fire_at_utc: string;
+        detail?: string;
+    } | null;
     last_trace_status?: 'success' | 'skipped' | 'deferred' | 'error' | null;
     last_trace_time?: string | null;
     enable_date_range?: boolean;

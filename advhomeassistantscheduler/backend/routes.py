@@ -25,6 +25,7 @@ from storage import (
     save_runtime_state,
     get_traces_for_schedule,
     clear_traces_for_schedule,
+    load_persisted_timers,
 )
 from ha_client import get_entity_state, get_entity_state_obj, get_current_sun_attrs, seed_entity_state_cache
 from evaluators import is_within_date_range, is_time_within_window
@@ -248,6 +249,37 @@ def api_get_schedules():
     schedules_list = list(schedules_dict.values())
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone()
+    now_ts = time.time()
+    persisted_timers = load_persisted_timers()
+    active_timers_by_sid = {}
+    for entry in (persisted_timers.get("hold_timers") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        esid = entry.get("schedule_id")
+        fire_at = float(entry.get("fire_at_ts") or 0)
+        if esid and fire_at > now_ts:
+            prev = active_timers_by_sid.get(esid)
+            if prev is None or fire_at < prev["fire_at_ts"]:
+                active_timers_by_sid[esid] = {
+                    "type": "hold",
+                    "fire_at_ts": fire_at,
+                    "fire_at_utc": datetime.fromtimestamp(fire_at, tz=timezone.utc).isoformat(),
+                    "detail": entry.get("trigger_desc") or f"Holding {entry.get('entity_id', '')}",
+                }
+    for esid, entry in (persisted_timers.get("auto_off_timers") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        fire_at = float(entry.get("fire_at_ts") or 0)
+        if esid and fire_at > now_ts:
+            prev = active_timers_by_sid.get(esid)
+            if prev is None or fire_at < prev["fire_at_ts"]:
+                delay_s = entry.get("delay_seconds")
+                active_timers_by_sid[esid] = {
+                    "type": "auto_off",
+                    "fire_at_ts": fire_at,
+                    "fire_at_utc": datetime.fromtimestamp(fire_at, tz=timezone.utc).isoformat(),
+                    "detail": f"Auto-off countdown ({int(delay_s)}s)" if delay_s else "Auto-off countdown",
+                }
     with state.SUN_LOCK:
         sun_attrs = state.SUN_ATTRS.copy() or get_current_sun_attrs() or {}
 
@@ -307,6 +339,18 @@ def api_get_schedules():
                         all_potential_triggers.extend([t[0] for t in trigs if t and t[0]])
                 future = sorted([t for t in all_potential_triggers if t > now_utc])
                 if future: next_trigger_utc = future[0].isoformat()
+
+        active_timer_info = active_timers_by_sid.get(sid)
+        if active_timer_info and schedule.get("enabled", True):
+            schedule["active_timer"] = {
+                "type": active_timer_info["type"],
+                "fire_at_utc": active_timer_info["fire_at_utc"],
+                "detail": active_timer_info["detail"],
+            }
+            if next_trigger_utc is None:
+                next_trigger_utc = active_timer_info["fire_at_utc"]
+        else:
+            schedule["active_timer"] = None
 
         schedule["next_trigger_utc"] = next_trigger_utc
         traces = get_traces_for_schedule(sid)

@@ -90,6 +90,8 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
   const startTimeInfo = useMemo(() => calculateSunTimeDisplay(schedule, sunTimes), [schedule, sunTimes]);
   const displayDays = useMemo(() => formatDays(schedule.days ? schedule.days.split(',') : []), [schedule.days]);
   const timeRemaining = useCountdown(schedule.next_trigger_utc);
+  const activeTimer = schedule.active_timer || null;
+  const activeTimerRemaining = useCountdown(activeTimer?.fire_at_utc);
 
   const blockedGuards = useMemo(() => {
     if (!schedule.entity_guards || schedule.entity_guards.length === 0 || !allEntities) return [];
@@ -461,18 +463,32 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
 
                   {!isDynamicMode && !isChooseMode && isEventTrigger && !isTimeTrigger && (
                       <GridItem span={6}>
-                          <InfoStack icon={<BoltIcon />} label="Event Trigger">
-                              <span style={{ fontWeight: 'bold', ...truncateStyle }}>
-                                  {schedule.trigger_device_active ? `${schedule.device_triggers?.length || 0} Device(s)` : schedule.event_type}
-                              </span>
-                          </InfoStack>
+                          {activeTimer?.type === 'hold' && activeTimer.fire_at_utc ? (
+                              <InfoStack icon={<ClockIcon />} label="Next Action">
+                                  <Tooltip content={activeTimer.detail || 'Hold-for countdown active'}>
+                                      <span style={{ fontWeight: 'bold', color: 'var(--pf-v5-global--warning-color--200)' }}>{activeTimerRemaining}</span>
+                                  </Tooltip>
+                              </InfoStack>
+                          ) : (
+                              <InfoStack icon={<BoltIcon />} label="Event Trigger">
+                                  <span style={{ fontWeight: 'bold', ...truncateStyle }}>
+                                      {schedule.trigger_device_active ? `${schedule.device_triggers?.length || 0} Device(s)` : schedule.event_type}
+                                  </span>
+                              </InfoStack>
+                          )}
                       </GridItem>
                   )}
 
                   {!isDynamicMode && !isChooseMode && (
                       <GridItem span={6}>
                           <InfoStack icon={<PowerOffIcon />} label="End Action">
-                              <span style={truncateStyle}>{endTimeInfo || 'None'}</span>
+                              {activeTimer?.type === 'auto_off' && activeTimer.fire_at_utc ? (
+                                  <Tooltip content={activeTimer.detail || 'Auto-off countdown active'}>
+                                      <span style={{ fontWeight: 'bold', color: 'var(--pf-v5-global--warning-color--200)' }}>{activeTimerRemaining}</span>
+                                  </Tooltip>
+                              ) : (
+                                  <span style={truncateStyle}>{endTimeInfo || 'None'}</span>
+                              )}
                           </InfoStack>
                       </GridItem>
                   )}

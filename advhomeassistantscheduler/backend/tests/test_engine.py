@@ -460,6 +460,43 @@ class TestRebootProofTimers(unittest.TestCase):
             state.SUPERVISOR_TOKEN = orig_token
             state.HA_SESSION.post = orig_post
 
+    @unittest.skipUnless(HAS_FLASK, "Flask not installed in local host Python")
+    def test_api_schedules_exposes_active_hold_timer_countdown(self):
+        import time as _time
+        import storage
+
+        sched = {
+            "id": "fan-auto-off",
+            "enabled": True,
+            "name": "Fan Auto-Off",
+            "domain": "fan",
+            "service": "fan.turn_off",
+            "entities": "fan.bath",
+            "trigger_device_active": True,
+            "device_triggers": [{"id": "r1", "entity_id": "light.bath", "operator": "==", "to_state": "off", "duration_seconds": 1200}],
+        }
+        storage.atomic_write_json(os.path.join(os.environ["SCHEDULES_DIR"], "fan-auto-off.json"), sched)
+        future_ts = _time.time() + 600
+        storage.upsert_persisted_hold_timer("fan-auto-off::r1", {
+            "schedule_id": "fan-auto-off",
+            "rule_id": "r1",
+            "entity_id": "light.bath",
+            "operator": "==",
+            "to_state": "off",
+            "duration_seconds": 1200,
+            "fire_at_ts": future_ts,
+            "trigger_desc": "light.bath: 'on' -> 'off'",
+        })
+
+        client = main.app.test_client()
+        resp = client.get("/api/schedules", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+        self.assertEqual(resp.status_code, 200)
+        items = resp.get_json()
+        self.assertEqual(len(items), 1)
+        self.assertIsNotNone(items[0]["active_timer"])
+        self.assertEqual(items[0]["active_timer"]["type"], "hold")
+        self.assertEqual(items[0]["next_trigger_utc"], items[0]["active_timer"]["fire_at_utc"])
+
 
 if __name__ == "__main__":
     unittest.main()
