@@ -143,7 +143,8 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
                 old_val, new_val = old_s, new_s
 
         if changed_meaningfully:
-            timeout_min = float(dyn.get("manual_override_minutes") or 60)
+            raw_timeout = dyn.get("manual_override_minutes")
+            timeout_min = float(raw_timeout) if raw_timeout not in (None, "") else 60.0
             until_ts = (now_ts + timeout_min * 60.0) if timeout_min > 0 else None
             expires_iso = datetime.fromtimestamp(until_ts, tz=timezone.utc).isoformat() if until_ts else None
             with state.RUNTIME_STATE_LOCK:
@@ -161,7 +162,8 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
                 rt["override_expires_utc"] = expires_iso
             if not already_active:
                 save_runtime_state()
-                log.info(f"🖐️ Manual Override detected for '{evt_entity}' on '{sched.get('name')}': pausing automatic control for {int(timeout_min)}m.")
+                pause_desc = f"for {int(timeout_min)}m" if timeout_min > 0 else f"until daily reset ({dyn.get('manual_override_reset_time') or '00:01'})"
+                log.info(f"🖐️ Manual Override detected for '{evt_entity}' on '{sched.get('name')}': pausing automatic control {pause_desc}.")
 
             # Optionally sync virtual_position_helper if configured
             v_helper = (dyn.get("virtual_position_helper") or "").strip()
@@ -624,15 +626,22 @@ def evaluate_dynamic_schedule(sid, sched, force_run=False, trigger_reason="Dynam
 
         ele_ok = (min_el <= sun_ele <= max_el)
         sun_rising = sun_attrs.get("rising")
+        raw_hold_el = dyn.get("evening_hold_elevation")
+        evening_hold_el = float(raw_hold_el) if raw_hold_el not in (None, "") else 15.0
+        would_open = (not is_in_fov) or (not ele_ok) or (not new_active)
+
         evening_standby = (
             (sun_rising is False)
-            and (sun_ele < min_el)
-            and (rt.get("status") != "tracking")
-            and not force_run
+            and (not force_run)
+            and (
+                (sun_ele < min_el and rt.get("status") != "tracking")
+                or (evening_hold_el > 0 and sun_ele < evening_hold_el and would_open)
+            )
         )
 
         if evening_standby:
-            calc_detail = f"Evening standby: Sun setting ({sun_ele:.1f}° < {min_el:g}°), leaving covers as-is"
+            hold_limit = evening_hold_el if (evening_hold_el > 0 and sun_ele < evening_hold_el and would_open) else min_el
+            calc_detail = f"Evening standby: Sun setting ({sun_ele:.1f}° < {hold_limit:g}°), holding covers as-is"
             trace.add_step("Layer 6: Solar Cover Math", "info", calc_detail)
             rt["status"] = "idle"
             rt["detail"] = calc_detail

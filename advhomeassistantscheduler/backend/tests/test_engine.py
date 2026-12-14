@@ -498,5 +498,98 @@ class TestRebootProofTimers(unittest.TestCase):
         self.assertEqual(items[0]["next_trigger_utc"], items[0]["active_timer"]["fire_at_utc"])
 
 
+class TestEveningHoldAndManualOverride(unittest.TestCase):
+    def test_manual_override_zero_minutes_pauses_until_daily_reset(self):
+        import state, dynamic_engine
+
+        sched = {
+            "id": "hana-cover-sun-tracking",
+            "enabled": True,
+            "name": "Hana - Cover Sun Tracking",
+            "entities": "cover.hana_cover",
+            "use_dynamic_mode": True,
+            "dynamic_config": {
+                "profile": "solar_cover",
+                "manual_override_enabled": True,
+                "manual_override_minutes": 0,
+                "manual_override_reset_time": "00:01",
+            },
+        }
+        orig_cache = dict(state.SCHEDULES_CACHE)
+        orig_save = dynamic_engine.save_runtime_state
+        try:
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE["hana-cover-sun-tracking"] = sched
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("hana-cover-sun-tracking", None)
+            dynamic_engine.save_runtime_state = lambda: None
+            dynamic_engine.check_manual_override_event(
+                "cover.hana_cover",
+                {"state": "open", "attributes": {"current_position": 40}},
+                {"state": "open", "attributes": {"current_position": 10}},
+            )
+            rt = state.RUNTIME_STATE["hana-cover-sun-tracking"]
+            ov = rt["manual_overrides"]["cover.hana_cover"]
+            self.assertIsNone(ov["until"])
+            self.assertIsNone(rt["override_expires_utc"])
+        finally:
+            dynamic_engine.save_runtime_state = orig_save
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE.clear()
+                state.SCHEDULES_CACHE.update(orig_cache)
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("hana-cover-sun-tracking", None)
+
+    def test_evening_hold_prevents_reopening_before_sunset(self):
+        import state, dynamic_engine
+
+        sched = {
+            "id": "living-evening-test",
+            "enabled": True,
+            "name": "Living Evening Test",
+            "entities": "cover.living_cover_2",
+            "use_dynamic_mode": True,
+            "dynamic_config": {
+                "profile": "solar_cover",
+                "window_azimuth": 250,
+                "fov_left": 90,
+                "fov_right": 90,
+                "min_sun_elevation": 6,
+                "evening_hold_elevation": 15,
+                "open_position": 100,
+                "hysteresis_rules": [
+                    {"id": "solar", "entity_id": "sensor.inverter_active_power", "direction": "above", "start_threshold": 2200, "stop_threshold": 400}
+                ],
+            },
+        }
+        called = []
+        orig_get_obj = dynamic_engine.get_entity_state_obj
+        orig_get_float = dynamic_engine.get_entity_float
+        orig_call = dynamic_engine.call_home_assistant_service
+        orig_save = dynamic_engine.save_runtime_state
+        try:
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("living-evening-test", None)
+            dynamic_engine.save_runtime_state = lambda: None
+            dynamic_engine.get_entity_state_obj = lambda eid, force_refresh=False: (
+                {"state": "above_horizon", "attributes": {"azimuth": 248.0, "elevation": 12.0, "rising": False}}
+                if eid == "sun.sun"
+                else {"state": "open", "attributes": {"current_position": 35}}
+            )
+            dynamic_engine.get_entity_float = lambda eid, default=None: 200.0
+            dynamic_engine.call_home_assistant_service = lambda *a, **kw: (called.append(a) or (True, {}))
+
+            dynamic_engine.evaluate_dynamic_schedule("living-evening-test", sched, force_run=False)
+            self.assertEqual(called, [])
+            self.assertIn("Evening standby", state.RUNTIME_STATE["living-evening-test"]["detail"])
+        finally:
+            dynamic_engine.get_entity_state_obj = orig_get_obj
+            dynamic_engine.get_entity_float = orig_get_float
+            dynamic_engine.call_home_assistant_service = orig_call
+            dynamic_engine.save_runtime_state = orig_save
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("living-evening-test", None)
+
+
 if __name__ == "__main__":
     unittest.main()
