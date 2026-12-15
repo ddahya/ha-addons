@@ -140,6 +140,14 @@ export const AdaptiveOverridesSection: React.FC<AdaptiveOverridesSectionProps> =
                                             />
                                         </FormGroup>
                                     </GridItem>
+                                    <GridItem span={12}>
+                                        <Checkbox
+                                            id="dyn-manual-ceiling"
+                                            label="🎚️ Manual Close Acts as Shading Ceiling (never open higher while sun is active; still opens when sun clears)"
+                                            isChecked={!!config.manual_close_acts_as_ceiling}
+                                            onChange={(_e, checked) => update('manual_close_acts_as_ceiling', checked)}
+                                        />
+                                    </GridItem>
                                 </>
                             )}
 

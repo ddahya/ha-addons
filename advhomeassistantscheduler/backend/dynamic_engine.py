@@ -95,8 +95,15 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
 
         drive_time = float(dyn.get("drive_time_seconds") or 45)
         last_cmd = rt["last_commanded"].get(evt_entity)
-        if last_cmd and (now_ts - last_cmd.get("ts", 0)) <= drive_time:
-            # This change was caused by our own scheduler command
+        with state.SCHEDULER_CMD_LOCK:
+            global_cmd_ts = state.SCHEDULER_LAST_COMMANDED.get(evt_entity, 0)
+        if (last_cmd and (now_ts - last_cmd.get("ts", 0)) <= drive_time) or (global_cmd_ts and (now_ts - global_cmd_ts) <= drive_time):
+            # This change was caused by our own scheduler command (dynamic or standard schedule)
+            if evt_entity.startswith("cover."):
+                new_pos = (new_state_obj.get("attributes") or {}).get("current_position")
+                if new_pos is not None:
+                    with state.RUNTIME_STATE_LOCK:
+                        rt["virtual_positions"][evt_entity] = float(new_pos)
             continue
 
         # Determine if meaningful physical value actually changed (ignore attribute noise)
@@ -143,6 +150,38 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
                 old_val, new_val = old_s, new_s
 
         if changed_meaningfully:
+            # Optional Manual Shading Ceiling mode for covers:
+            # Closing further caps active shading at the user's chosen position (still allows closing further
+            # for hotter sun, and still opens to 100% once sun is no longer heating the room).
+            # Opening higher clears any ceiling and falls through to normal manual override pause.
+            if (
+                domain == "cover"
+                and dyn.get("manual_close_acts_as_ceiling")
+                and isinstance(new_val, (int, float))
+                and isinstance(old_val, (int, float))
+            ):
+                if float(new_val) < float(old_val):
+                    with state.RUNTIME_STATE_LOCK:
+                        ceilings = rt.setdefault("manual_shade_ceilings", {})
+                        prev_c = ceilings.get(evt_entity)
+                        already_set = bool(prev_c and abs(float(prev_c.get("ceiling", -1)) - float(new_val)) < 1 and (now_ts - prev_c.get("since", 0)) < 60.0)
+                        ceilings[evt_entity] = {
+                            "ceiling": float(new_val),
+                            "since": prev_c.get("since", now_ts) if already_set else now_ts,
+                        }
+                        rt["virtual_positions"][evt_entity] = float(new_val)
+                        rt["detail"] = f"Manual shading ceiling {int(round(float(new_val)))}% on {evt_entity}"
+                    if not already_set:
+                        save_runtime_state()
+                        log.info(f"🎚️ Manual Shading Ceiling set for '{evt_entity}' on '{sched.get('name')}': capping active shading at {int(round(float(new_val)))}% (will still open when sun clears).")
+                    v_helper = (dyn.get("virtual_position_helper") or "").strip()
+                    if v_helper:
+                        call_home_assistant_service("input_number", "set_value", {"entity_id": v_helper, "value": new_val}, silent=True)
+                    continue
+                else:
+                    with state.RUNTIME_STATE_LOCK:
+                        rt.setdefault("manual_shade_ceilings", {}).pop(evt_entity, None)
+
             raw_timeout = dyn.get("manual_override_minutes")
             timeout_min = float(raw_timeout) if raw_timeout not in (None, "") else 60.0
             until_ts = (now_ts + timeout_min * 60.0) if timeout_min > 0 else None
@@ -319,6 +358,16 @@ def evaluate_dynamic_schedule(sid, sched, force_run=False, trigger_reason="Dynam
                 expired_eids.append(eid)
         if not rt["manual_overrides"]:
             rt["override_expires_utc"] = None
+        if reset_time_str and ":" in reset_time_str and rt.get("manual_shade_ceilings"):
+            try:
+                rh, rm = map(int, reset_time_str[:5].split(":"))
+                today_reset = now_local.replace(hour=rh, minute=rm, second=0, microsecond=0).timestamp()
+                for eid in list(rt["manual_shade_ceilings"].keys()):
+                    c_entry = rt["manual_shade_ceilings"].get(eid) or {}
+                    if c_entry.get("since", 0) < today_reset <= now_ts:
+                        rt["manual_shade_ceilings"].pop(eid, None)
+            except Exception:
+                pass
     if override_just_expired:
         for eid in expired_eids:
             log.info(f"🔓 Manual Override expired for '{eid}' on '{name}'. Resuming automatic control.")
@@ -682,8 +731,30 @@ def evaluate_dynamic_schedule(sid, sched, force_run=False, trigger_reason="Dynam
         )
         v_helper = (dyn.get("virtual_position_helper") or "").strip()
 
+        is_actively_shading = bool(is_in_fov and ele_ok and new_active)
         for eid in safe_entities:
             eff_target = target_pos
+            ceil_entry = (rt.get("manual_shade_ceilings") or {}).get(eid)
+            if is_actively_shading and isinstance(ceil_entry, dict) and ceil_entry.get("ceiling") is not None:
+                ceiling_pos = int(round(float(ceil_entry["ceiling"])))
+                if eff_target > ceiling_pos:
+                    trace.add_step(
+                        f"Layer 6: Manual Shading Ceiling ({eid})",
+                        "info",
+                        f"Capped shading target {eff_target}% -> {ceiling_pos}% (user closed blind to {ceiling_pos}%)",
+                    )
+                    eff_target = ceiling_pos
+                    rt["target_display"] = f"{eff_target}% (Cap)"
+            elif not is_actively_shading and ceil_entry is not None:
+                with state.RUNTIME_STATE_LOCK:
+                    rt.setdefault("manual_shade_ceilings", {}).pop(eid, None)
+                save_runtime_state()
+                trace.add_step(
+                    f"Layer 6: Manual Shading Ceiling Cleared ({eid})",
+                    "info",
+                    "Sun shading no longer active; reopening to open position and clearing manual ceiling",
+                )
+
             if eid in ventilation_floors:
                 v_floor = int(round(ventilation_floors[eid]))
                 if eff_target < v_floor:

@@ -253,6 +253,7 @@ def default_runtime_entry():
         "virtual_positions": {},
         "last_commanded": {},
         "manual_overrides": {},
+        "manual_shade_ceilings": {},
         "pending_start_since": None,
         "pending_stop_since": None,
         "last_calibration_ts": 0.0,

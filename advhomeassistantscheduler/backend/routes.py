@@ -101,6 +101,7 @@ def api_clear_manual_override(schedule_id):
     rt = get_runtime_entry(schedule_id)
     with state.RUNTIME_STATE_LOCK:
         rt["manual_overrides"].clear()
+        rt.get("manual_shade_ceilings", {}).clear()
         rt["override_expires_utc"] = None
         if rt.get("status") == "manual_override":
             rt["status"] = "idle"

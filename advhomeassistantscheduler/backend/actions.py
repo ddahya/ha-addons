@@ -186,6 +186,8 @@ def execute_single_action(domain, service_call, entity_ids, details_dict, which=
 
     for idx, entity_id in enumerate(entity_ids):
         if idx > 0: time.sleep(0.25)
+        with state.SCHEDULER_CMD_LOCK:
+            state.SCHEDULER_LAST_COMMANDED[entity_id] = time.time()
         ok, svc_resp = call_home_assistant_service(domain, service_call, {**data_base, "entity_id": entity_id}, return_response=return_resp, trace=trace, silent=silent, retry_transient=retry_transient)
         if ok and svc_resp and resp_var_name and context_vars is not None:
             ai_txt, ai_ttl = extract_ai_text_and_title(svc_resp)
@@ -273,6 +275,8 @@ def run_scheduled_action(schedule_id, details, which="start", custom_entities=No
                             msg = f"'{guard_sensor}' is '{curr_sensor_state}' -> Moving '{eid}' to Ventilation Position {vent_pos}% and enrolling in Deferred Guard Queue."
                             log.info(f"🛡️ Ventilation Guard: {msg}")
                             trace.add_step(f"Ventilation Guard ({eid})", "warn", msg)
+                            with state.SCHEDULER_CMD_LOCK:
+                                state.SCHEDULER_LAST_COMMANDED[eid] = time.time()
                             call_home_assistant_service("cover", "set_cover_position", {"entity_id": eid, "position": int(float(vent_pos))}, trace=trace)
                         else:
                             msg = f"Skipping '{eid}' for {which} action because '{guard_sensor}' is '{curr_sensor_state}' (Required: {op} '{allowed_val}'). Enrolled in Deferred Guard Queue."

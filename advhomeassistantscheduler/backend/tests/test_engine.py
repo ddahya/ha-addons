@@ -590,6 +590,150 @@ class TestEveningHoldAndManualOverride(unittest.TestCase):
             with state.RUNTIME_STATE_LOCK:
                 state.RUNTIME_STATE.pop("living-evening-test", None)
 
+    def test_other_scheduler_cover_move_does_not_trigger_manual_override(self):
+        import time as _time
+        import state, dynamic_engine
+
+        sched = {
+            "id": "hana-morning-guard-test",
+            "enabled": True,
+            "name": "Hana Morning Guard Test",
+            "entities": "cover.hana_cover",
+            "use_dynamic_mode": True,
+            "dynamic_config": {
+                "profile": "solar_cover",
+                "manual_override_enabled": True,
+                "manual_override_minutes": 0,
+                "drive_time_seconds": 45,
+            },
+        }
+        orig_cache = dict(state.SCHEDULES_CACHE)
+        orig_save = dynamic_engine.save_runtime_state
+        try:
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE["hana-morning-guard-test"] = sched
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("hana-morning-guard-test", None)
+            with state.SCHEDULER_CMD_LOCK:
+                state.SCHEDULER_LAST_COMMANDED["cover.hana_cover"] = _time.time()
+            dynamic_engine.save_runtime_state = lambda: None
+
+            dynamic_engine.check_manual_override_event(
+                "cover.hana_cover",
+                {"state": "opening", "attributes": {"current_position": 91}},
+                {"state": "open", "attributes": {"current_position": 97}},
+            )
+            rt = state.RUNTIME_STATE["hana-morning-guard-test"]
+            self.assertEqual(rt["manual_overrides"], {})
+            self.assertEqual(rt["virtual_positions"].get("cover.hana_cover"), 97.0)
+        finally:
+            dynamic_engine.save_runtime_state = orig_save
+            with state.SCHEDULER_CMD_LOCK:
+                state.SCHEDULER_LAST_COMMANDED.pop("cover.hana_cover", None)
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE.clear()
+                state.SCHEDULES_CACHE.update(orig_cache)
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("hana-morning-guard-test", None)
+
+    def test_manual_shading_ceiling_caps_active_shading_and_reopens_when_sun_clears(self):
+        import state, dynamic_engine
+
+        sched = {
+            "id": "dining-ceiling-test",
+            "enabled": True,
+            "name": "Dining Ceiling Test",
+            "entities": "cover.dining_cover",
+            "use_dynamic_mode": True,
+            "dynamic_config": {
+                "profile": "solar_cover",
+                "manual_override_enabled": True,
+                "manual_override_minutes": 60,
+                "manual_close_acts_as_ceiling": True,
+                "movement_threshold": 10,
+                "window_azimuth": 324,
+                "fov_left": 90,
+                "fov_right": 90,
+                "min_sun_elevation": 6,
+                "evening_hold_elevation": 15,
+                "window_size": "small",
+                "open_position": 100,
+                "hysteresis_rules": [
+                    {"id": "solar", "entity_id": "sensor.inverter_active_power", "direction": "above", "start_threshold": 2000, "stop_threshold": 400}
+                ],
+            },
+        }
+        calls = []
+        orig_cache = dict(state.SCHEDULES_CACHE)
+        orig_get_obj = dynamic_engine.get_entity_state_obj
+        orig_get_float = dynamic_engine.get_entity_float
+        orig_call = dynamic_engine.call_home_assistant_service
+        orig_save = dynamic_engine.save_runtime_state
+        try:
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE["dining-ceiling-test"] = sched
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("dining-ceiling-test", None)
+            dynamic_engine.save_runtime_state = lambda: None
+            dynamic_engine.call_home_assistant_service = lambda dom, svc, data, **kw: (calls.append((dom, svc, data)) or (True, {}))
+
+            # 1) User manually closes blind from 70% -> 35% -> sets shading ceiling at 35% (no hard override)
+            dynamic_engine.check_manual_override_event(
+                "cover.dining_cover",
+                {"state": "open", "attributes": {"current_position": 70}},
+                {"state": "open", "attributes": {"current_position": 35}},
+            )
+            rt = state.RUNTIME_STATE["dining-ceiling-test"]
+            self.assertEqual(rt["manual_overrides"], {})
+            self.assertEqual(rt["manual_shade_ceilings"]["cover.dining_cover"]["ceiling"], 35.0)
+
+            # 2) Active sun wants ~50% (diff=45/90 -> 50%) -> capped at 35%, so no move!
+            dynamic_engine.get_entity_state_obj = lambda eid, force_refresh=False: (
+                {"state": "above_horizon", "attributes": {"azimuth": 279.0, "elevation": 40.0, "rising": False}}
+                if eid == "sun.sun"
+                else {"state": "open", "attributes": {"current_position": 35}}
+            )
+            dynamic_engine.get_entity_float = lambda eid, default=None: 3000.0
+            dynamic_engine.evaluate_dynamic_schedule("dining-ceiling-test", sched, force_run=False)
+            self.assertEqual(calls, [])
+
+            # 3) Sun moves closer to window center -> wants ~20% (diff=18/90 -> 20% < 35%) -> closes further to 20%!
+            dynamic_engine.get_entity_state_obj = lambda eid, force_refresh=False: (
+                {"state": "above_horizon", "attributes": {"azimuth": 306.0, "elevation": 40.0, "rising": False}}
+                if eid == "sun.sun"
+                else {"state": "open", "attributes": {"current_position": 35}}
+            )
+            dynamic_engine.evaluate_dynamic_schedule("dining-ceiling-test", sched, force_run=False)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[-1][2]["position"], 20)
+
+            # 4) Sun clears (inverter drops to 200W, daytime elev=40 > 15) -> opens to 100% and clears ceiling!
+            dynamic_engine.get_entity_float = lambda eid, default=None: 200.0
+            dynamic_engine.evaluate_dynamic_schedule("dining-ceiling-test", sched, force_run=False)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[-1][2]["position"], 100)
+            self.assertEqual(rt["manual_shade_ceilings"], {})
+
+            # 5) Manual OPEN (35% -> 80%) triggers normal manual override pause
+            rt["virtual_positions"]["cover.dining_cover"] = 35.0
+            rt["last_commanded"].pop("cover.dining_cover", None)
+            dynamic_engine.check_manual_override_event(
+                "cover.dining_cover",
+                {"state": "open", "attributes": {"current_position": 35}},
+                {"state": "open", "attributes": {"current_position": 80}},
+            )
+            self.assertIn("cover.dining_cover", rt["manual_overrides"])
+        finally:
+            dynamic_engine.get_entity_state_obj = orig_get_obj
+            dynamic_engine.get_entity_float = orig_get_float
+            dynamic_engine.call_home_assistant_service = orig_call
+            dynamic_engine.save_runtime_state = orig_save
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE.clear()
+                state.SCHEDULES_CACHE.update(orig_cache)
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("dining-ceiling-test", None)
+
 
 if __name__ == "__main__":
     unittest.main()

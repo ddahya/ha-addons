@@ -134,6 +134,7 @@ export interface DynamicControlConfig {
     drive_time_seconds?: number | string;
     manual_override_minutes?: number | string;
     manual_override_reset_time?: string;
+    manual_close_acts_as_ceiling?: boolean;
 
     // Layer 4: Alarm, Resident Sleep & Presence
     enable_alarm_control?: boolean;
