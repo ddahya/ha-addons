@@ -151,20 +151,20 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
 
         if changed_meaningfully:
             # Optional Manual Shading Ceiling mode for covers:
-            # Closing further caps active shading at the user's chosen position (still allows closing further
-            # for hotter sun, and still opens to 100% once sun is no longer heating the room).
-            # Opening higher clears any ceiling and falls through to normal manual override pause.
+            # Only applies when sun tracking is CURRENTLY actively shading (status == "tracking").
+            # If the schedule is idle (e.g. blinds were open because cloud cover > 55%), a manual close
+            # must trigger a normal Manual Override so the next poll does not immediately reopen them.
             if (
                 domain == "cover"
                 and dyn.get("manual_close_acts_as_ceiling")
                 and isinstance(new_val, (int, float))
                 and isinstance(old_val, (int, float))
             ):
-                if float(new_val) < float(old_val):
+                if float(new_val) < float(old_val) and rt.get("status") == "tracking":
                     with state.RUNTIME_STATE_LOCK:
                         ceilings = rt.setdefault("manual_shade_ceilings", {})
                         prev_c = ceilings.get(evt_entity)
-                        already_set = bool(prev_c and abs(float(prev_c.get("ceiling", -1)) - float(new_val)) < 1 and (now_ts - prev_c.get("since", 0)) < 60.0)
+                        already_set = bool(prev_c and (now_ts - prev_c.get("since", 0)) < 60.0)
                         ceilings[evt_entity] = {
                             "ceiling": float(new_val),
                             "since": prev_c.get("since", now_ts) if already_set else now_ts,

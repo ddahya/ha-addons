@@ -677,13 +677,14 @@ class TestEveningHoldAndManualOverride(unittest.TestCase):
             dynamic_engine.save_runtime_state = lambda: None
             dynamic_engine.call_home_assistant_service = lambda dom, svc, data, **kw: (calls.append((dom, svc, data)) or (True, {}))
 
-            # 1) User manually closes blind from 70% -> 35% -> sets shading ceiling at 35% (no hard override)
+            # 1) While actively shading (status == "tracking"), user manually closes blind 70% -> 35% -> sets ceiling
+            rt = dynamic_engine.get_runtime_entry("dining-ceiling-test")
+            rt["status"] = "tracking"
             dynamic_engine.check_manual_override_event(
                 "cover.dining_cover",
                 {"state": "open", "attributes": {"current_position": 70}},
                 {"state": "open", "attributes": {"current_position": 35}},
             )
-            rt = state.RUNTIME_STATE["dining-ceiling-test"]
             self.assertEqual(rt["manual_overrides"], {})
             self.assertEqual(rt["manual_shade_ceilings"]["cover.dining_cover"]["ceiling"], 35.0)
 
@@ -723,6 +724,19 @@ class TestEveningHoldAndManualOverride(unittest.TestCase):
                 {"state": "open", "attributes": {"current_position": 80}},
             )
             self.assertIn("cover.dining_cover", rt["manual_overrides"])
+
+            # 6) Manual CLOSE while IDLE (status == "idle") triggers normal manual override (does NOT reopen on next poll)
+            rt["manual_overrides"].clear()
+            rt["manual_shade_ceilings"].clear()
+            rt["status"] = "idle"
+            rt["virtual_positions"]["cover.dining_cover"] = 100.0
+            dynamic_engine.check_manual_override_event(
+                "cover.dining_cover",
+                {"state": "open", "attributes": {"current_position": 100}},
+                {"state": "closed", "attributes": {"current_position": 0}},
+            )
+            self.assertIn("cover.dining_cover", rt["manual_overrides"])
+            self.assertEqual(rt["manual_shade_ceilings"], {})
         finally:
             dynamic_engine.get_entity_state_obj = orig_get_obj
             dynamic_engine.get_entity_float = orig_get_float
