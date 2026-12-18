@@ -114,10 +114,12 @@ def call_home_assistant_service(domain, service, data=None, return_response=Fals
     deadline = (time.monotonic() + float(max_wait_seconds)) if retry_transient else 0.0
     attempt = 0
 
+    req_timeout = 45 if return_response else (25 if (domain == "homeassistant" and service == "update_entity") else 15)
+
     while True:
         attempt += 1
         try:
-            resp = state.HA_SESSION.post(url, json=payload, timeout=45 if return_response else 15)
+            resp = state.HA_SESSION.post(url, json=payload, timeout=req_timeout)
             resp.raise_for_status()
             resp_json = None
             try: resp_json = resp.json()
@@ -153,7 +155,10 @@ def call_home_assistant_service(domain, service, data=None, return_response=Fals
                 if sleep_for > 0:
                     time.sleep(sleep_for)
                 continue
-            log.error(f"Error calling service {domain}.{service}: {err_detail}")
+            if silent and isinstance(e, requests.Timeout):
+                log.debug(f"Silent timeout calling service {domain}.{service}: {err_detail}")
+            else:
+                log.error(f"Error calling service {domain}.{service}: {err_detail}")
             if trace:
                 trace.add_step(f"Service Call: {domain}.{service}", "error", err_detail, data={"payload": payload})
             return False, None
