@@ -748,6 +748,61 @@ class TestEveningHoldAndManualOverride(unittest.TestCase):
             with state.RUNTIME_STATE_LOCK:
                 state.RUNTIME_STATE.pop("dining-ceiling-test", None)
 
+    def test_manual_reversal_during_drive_time_triggers_override(self):
+        import time as _time
+        import state, dynamic_engine
+
+        sched = {
+            "id": "kitchen-reversal-test",
+            "enabled": True,
+            "name": "Kitchen Reversal Test",
+            "entities": "cover.kitchen_cover",
+            "use_dynamic_mode": True,
+            "dynamic_config": {
+                "profile": "solar_cover",
+                "manual_override_enabled": True,
+                "manual_override_minutes": 60,
+                "drive_time_seconds": 45,
+            },
+        }
+        orig_cache = dict(state.SCHEDULES_CACHE)
+        orig_save = dynamic_engine.save_runtime_state
+        try:
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE["kitchen-reversal-test"] = sched
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("kitchen-reversal-test", None)
+            dynamic_engine.save_runtime_state = lambda: None
+
+            rt = dynamic_engine.get_runtime_entry("kitchen-reversal-test")
+            rt["status"] = "idle"
+            rt["virtual_positions"]["cover.kitchen_cover"] = 17.0
+            rt["last_commanded"]["cover.kitchen_cover"] = {"ts": _time.time(), "value": 100}
+
+            # 1) Normal travel toward commanded 100% (17 -> 100) within 45s -> ignored, syncs virtual_positions
+            dynamic_engine.check_manual_override_event(
+                "cover.kitchen_cover",
+                {"state": "opening", "attributes": {"current_position": 17}},
+                {"state": "open", "attributes": {"current_position": 100}},
+            )
+            self.assertEqual(rt["manual_overrides"], {})
+            self.assertEqual(rt["virtual_positions"]["cover.kitchen_cover"], 100.0)
+
+            # 2) User immediately reverses blind (100 -> 45) still within 45s -> MUST trigger manual override!
+            dynamic_engine.check_manual_override_event(
+                "cover.kitchen_cover",
+                {"state": "open", "attributes": {"current_position": 100}},
+                {"state": "open", "attributes": {"current_position": 45}},
+            )
+            self.assertIn("cover.kitchen_cover", rt["manual_overrides"])
+        finally:
+            dynamic_engine.save_runtime_state = orig_save
+            with state.CACHE_LOCK:
+                state.SCHEDULES_CACHE.clear()
+                state.SCHEDULES_CACHE.update(orig_cache)
+            with state.RUNTIME_STATE_LOCK:
+                state.RUNTIME_STATE.pop("kitchen-reversal-test", None)
+
 
 if __name__ == "__main__":
     unittest.main()

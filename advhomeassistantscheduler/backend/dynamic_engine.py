@@ -97,14 +97,37 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
         last_cmd = rt["last_commanded"].get(evt_entity)
         with state.SCHEDULER_CMD_LOCK:
             global_cmd_ts = state.SCHEDULER_LAST_COMMANDED.get(evt_entity, 0)
-        if (last_cmd and (now_ts - last_cmd.get("ts", 0)) <= drive_time) or (global_cmd_ts and (now_ts - global_cmd_ts) <= drive_time):
-            # This change was caused by our own scheduler command (dynamic or standard schedule)
-            if evt_entity.startswith("cover."):
+        in_local_drive = bool(last_cmd and (now_ts - last_cmd.get("ts", 0)) <= drive_time)
+        in_global_drive = bool(global_cmd_ts and (now_ts - global_cmd_ts) <= drive_time)
+
+        if in_local_drive or in_global_drive:
+            # Check for a human direction reversal on covers during our own drive_time grace period
+            # (e.g. scheduler opened to 100%, user immediately closed back down within 45s)
+            reversed_by_user = False
+            if in_local_drive and evt_entity.startswith("cover."):
+                cmd_target = last_cmd.get("value")
                 new_pos = (new_state_obj.get("attributes") or {}).get("current_position")
-                if new_pos is not None:
-                    with state.RUNTIME_STATE_LOCK:
-                        rt["virtual_positions"][evt_entity] = float(new_pos)
-            continue
+                old_pos = (old_state_obj.get("attributes") or {}).get("current_position") if isinstance(old_state_obj, dict) else None
+                ref_pos = rt["virtual_positions"].get(evt_entity)
+                if ref_pos is None:
+                    ref_pos = old_pos
+                if cmd_target is not None and new_pos is not None and ref_pos is not None:
+                    try:
+                        prev_dist = abs(float(ref_pos) - float(cmd_target))
+                        new_dist = abs(float(new_pos) - float(cmd_target))
+                        if new_dist >= prev_dist + 5.0:
+                            reversed_by_user = True
+                    except (ValueError, TypeError):
+                        pass
+
+            if not reversed_by_user:
+                # This change was caused by our own scheduler command (dynamic or standard schedule)
+                if evt_entity.startswith("cover."):
+                    new_pos = (new_state_obj.get("attributes") or {}).get("current_position")
+                    if new_pos is not None:
+                        with state.RUNTIME_STATE_LOCK:
+                            rt["virtual_positions"][evt_entity] = float(new_pos)
+                continue
 
         # Determine if meaningful physical value actually changed (ignore attribute noise)
         domain = evt_entity.split(".")[0]
