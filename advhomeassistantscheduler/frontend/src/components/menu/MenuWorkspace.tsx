@@ -244,7 +244,7 @@ export const MenuWorkspace: React.FC<MenuWorkspaceProps> = ({
         }}>
             {/* Left Sidebar Navigation */}
             <div style={{
-                width: '230px',
+                width: '210px',
                 flexShrink: 0,
                 borderRight: '1px solid #1E293B',
                 paddingRight: '14px',

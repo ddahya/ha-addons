@@ -42,6 +42,21 @@ function App() {
     const [error, setError] = useState<string | null>(null);
     const [activeMainTab, setActiveMainTab] = useState<MainTabKey>('standard');
     const [menuInitialSection, setMenuInitialSection] = useState<MenuSectionKey>('house');
+    const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+        typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true
+    );
+
+    useEffect(() => {
+        const mq = window.matchMedia('(min-width: 768px)');
+        const onChange = (e: MediaQueryListEvent) => {
+            setIsDesktop(e.matches);
+            if (!e.matches) {
+                setActiveMainTab(prev => (prev === 'menu' ? 'standard' : prev));
+            }
+        };
+        mq.addEventListener('change', onChange);
+        return () => mq.removeEventListener('change', onChange);
+    }, []);
 
     const [homeSettings, setHomeSettings] = useState<HomeSettings | null>(null);
     const [managedSensors, setManagedSensors] = useState<ManagedSensorStatus[]>([]);
@@ -492,17 +507,19 @@ function App() {
                         <Label isCompact color={activeMainTab === 'adaptive' ? 'blue' : 'grey'}>{tabCounts.adaptive}</Label>
                     </button>
 
-                    {/* Far-Right Admin Menu Tab */}
-                    <button
-                        type="button"
-                        style={{
-                            ...mainTabButtonStyle(activeMainTab === 'menu'),
-                            marginLeft: 'auto',
-                        }}
-                        onClick={() => setActiveMainTab('menu')}
-                    >
-                        <span>☰ Menu</span>
-                    </button>
+                    {/* Far-Right Admin Menu Tab (visible on larger screens >= 768px) */}
+                    {isDesktop && (
+                        <button
+                            type="button"
+                            style={{
+                                ...mainTabButtonStyle(activeMainTab === 'menu'),
+                                marginLeft: 'auto',
+                            }}
+                            onClick={() => setActiveMainTab('menu')}
+                        >
+                            <span>☰ Menu</span>
+                        </button>
+                    )}
                 </div>
             </PageSection>
 
@@ -522,8 +539,8 @@ function App() {
                             />
                         )}
 
-                        {/* Gentle First-Run Setup Walkthrough Banner */}
-                        {homeSettings && !homeSettings.setup_completed && !dismissedSetupBanner && activeMainTab !== 'menu' && (
+                        {/* Gentle First-Run Setup Walkthrough Banner (desktop only) */}
+                        {isDesktop && homeSettings && !homeSettings.setup_completed && !dismissedSetupBanner && activeMainTab !== 'menu' && (
                             <Alert
                                 variant="info"
                                 isInline
