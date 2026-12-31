@@ -3,7 +3,7 @@ import React, { useMemo } from 'react';
 import { Grid } from '@patternfly/react-core';
 import {
     DynamicControlConfig, DynamicProfileType, HysteresisRuleItem,
-    Entity, HaServicesCatalog, DOMAIN_SERVICES
+    Entity, HaServicesCatalog, DOMAIN_SERVICES, HomeSettings
 } from '../../types';
 import { AdaptiveProfileSection } from './adaptive/AdaptiveProfileSection';
 import { AdaptiveThresholdsSection } from './adaptive/AdaptiveThresholdsSection';
@@ -17,6 +17,7 @@ interface DynamicControlPanelProps {
     onEndServiceChange: (val: string) => void;
     allEntities: Entity[];
     haServicesCatalog?: HaServicesCatalog;
+    homeSettings?: HomeSettings | null;
 }
 
 export const DynamicControlPanel: React.FC<DynamicControlPanelProps> = ({
@@ -27,6 +28,7 @@ export const DynamicControlPanel: React.FC<DynamicControlPanelProps> = ({
     onEndServiceChange,
     allEntities,
     haServicesCatalog,
+    homeSettings,
 }) => {
     const update = (field: keyof DynamicControlConfig, val: any) => {
         onChange({ ...config, [field]: val });
@@ -110,8 +112,10 @@ export const DynamicControlPanel: React.FC<DynamicControlPanelProps> = ({
             <AdaptiveOverridesSection
                 config={config}
                 update={update}
+                onChangeConfig={onChange}
                 allEntities={allEntities}
                 presenceCandidates={presenceCandidates}
+                homeSettings={homeSettings}
             />
         </Grid>
     );

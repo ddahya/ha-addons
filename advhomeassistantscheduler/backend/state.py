@@ -197,4 +197,6 @@ WARNED_WORKDAY_SENSORS = set()
 CONDITION_MET_SINCE = {}
 CONDITION_MET_LOCK = threading.RLock()
 
+HOME_SETTINGS = None
+
 UI_BUILD_DIR = "/app/frontend"

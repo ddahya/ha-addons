@@ -167,6 +167,7 @@ export interface DynamicControlConfig {
     fixed_shading_position?: number | string;
     min_shading_position?: number | string;
     open_position?: number | string;
+    evening_hold_elevation?: number | string;
     calibration_interval_min?: number | string;
     calibration_timeout_sec?: number | string;
     virtual_position_helper?: string;
@@ -596,3 +597,127 @@ export const ALL_DAYS = [
 ];
 
 export interface SunTimesData { sunrise_utc: string | null; sunset_utc: string | null; elevation?: number | null; }
+
+export interface HomeSettings {
+    setup_completed: boolean;
+    enabled_features: {
+        cover_sun_tracking: boolean;
+        weather: boolean;
+        solar_pv: boolean;
+        solar_forecast: boolean;
+        global_pause: boolean;
+    };
+    house: {
+        rotation_degrees: number;
+        default_movement_threshold: number;
+        default_evening_hold_elevation: number;
+        default_manual_override_minutes: number;
+        default_drive_time_seconds: number;
+        default_manual_close_acts_as_ceiling: boolean;
+    };
+    weather: {
+        weather_entity: string;
+        outdoor_temp_entity: string;
+        lux_entity: string;
+        cloud_cover_threshold: number;
+        sunny_conditions: string[];
+    };
+    solar_pv: {
+        sensor_mode: 'managed' | 'existing';
+        inverter_power_entity: string;
+        existing_utilization_entity: string;
+        existing_sunny_entity: string;
+        peak_power_w: number;
+        elevation_exponent: number;
+        min_elevation_deg: number;
+        min_power_w: number;
+        sunny_start_pct: number;
+        sunny_stop_pct: number;
+        shape_points: [number, number][];
+        last_calibrated_utc: string | null;
+    };
+    sunshine: {
+        primary_source: 'pv' | 'weather' | 'lux';
+        fallback_to_weather: boolean;
+        create_unified_sunny_sensor: boolean;
+        lux_start_threshold: number;
+        lux_stop_threshold: number;
+    };
+    solar_forecast: {
+        forecast_entity: string;
+        default_threshold: number;
+    };
+    global_pause: {
+        pause_entity: string;
+        pause_state: string;
+    };
+    managed_sensors: {
+        pv_clear_sky: boolean;
+        pv_utilization: boolean;
+        sunny: boolean;
+    };
+}
+
+export interface ManagedSensorStatus {
+    key: 'pv_clear_sky' | 'pv_utilization' | 'sunny';
+    entity_id: string;
+    name: string;
+    description: string;
+    feature: string;
+    unit: string | null;
+    enabled: boolean;
+    active: boolean;
+    exists_in_ha: boolean;
+    current_state: string | null;
+    attributes: Record<string, any>;
+    used_by: { id: string; name: string }[];
+}
+
+export interface LiveSensorSummary {
+    pv_clear_sky: number | null;
+    pv_utilization: number | null;
+    pv_actual_w: number | null;
+    sunny: boolean | null;
+    sunny_source: string | null;
+    outdoor_temp: number | null;
+    weather_condition: string | null;
+    cloud_coverage: number | null;
+    sun_azimuth: number | null;
+    sun_elevation: number | null;
+    updated_utc: string | null;
+}
+
+export interface HomeSettingsResponse {
+    settings: HomeSettings;
+    managed_sensors: ManagedSensorStatus[];
+    live_summary: LiveSensorSummary;
+    message?: string;
+}
+
+export interface PvCalibrationResult {
+    ok: boolean;
+    message?: string;
+    peak_power_w?: number;
+    elevation_exponent?: number;
+    shape_points?: [number, number][];
+    samples_used?: number;
+    buckets_calibrated?: number;
+    max_observed_w?: number;
+    days_analyzed?: number;
+    calibrated_utc?: string;
+}
+
+export interface SafetyOverviewResponse {
+    hold_timers: Array<{ key: string; schedule_id?: string; entity_id?: string; fire_at_utc?: string; [k: string]: any }>;
+    auto_off_timers: Array<{ schedule_id: string; fire_at_utc?: string; [k: string]: any }>;
+    deferred_guards: Array<{
+        target_entity: string;
+        schedule_id: string;
+        schedule_name: string;
+        guard_sensor: string;
+        operator: string;
+        allowed_state: string;
+        which: string;
+        enqueued_at?: number;
+    }>;
+}

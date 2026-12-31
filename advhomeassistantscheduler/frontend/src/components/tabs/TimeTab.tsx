@@ -13,7 +13,7 @@ import {
 
 import {
     ScheduleFormData, ChooseOptionItem, CalendarRuleItem, ConditionRuleItem,
-    DeviceTriggerItem, Entity, HaServicesCatalog, DOMAIN_SERVICES
+    DeviceTriggerItem, Entity, HaServicesCatalog, DOMAIN_SERVICES, HomeSettings
 } from '../../types';
 import SearchableEntitySelect from '../SearchableEntitySelect';
 import DynamicControlPanel from './DynamicControlPanel';
@@ -66,6 +66,7 @@ export interface TimeTabProps {
     isNextDisabled: boolean;
     allEntities: Entity[];
     haServicesCatalog?: HaServicesCatalog;
+    homeSettings?: HomeSettings | null;
 }
 
 export const TimeTab: React.FC<TimeTabProps> = ({
@@ -79,7 +80,8 @@ export const TimeTab: React.FC<TimeTabProps> = ({
     errors,
     isNextDisabled,
     allEntities,
-    haServicesCatalog
+    haServicesCatalog,
+    homeSettings
 }) => {
     const isDaily = useMemo(() => DAYS_OF_WEEK.every(d => formData.days.includes(d.key)), [formData.days]);
     const isWeekdaysOnly = useMemo(() => {
@@ -344,6 +346,7 @@ export const TimeTab: React.FC<TimeTabProps> = ({
                                 onEndServiceChange={(val) => handleSelectChange(val, 'end_service')}
                                 allEntities={allEntities}
                                 haServicesCatalog={haServicesCatalog}
+                                homeSettings={homeSettings}
                             />
                         </GridItem>
                     )}

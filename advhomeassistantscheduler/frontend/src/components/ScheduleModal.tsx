@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo, ChangeEvent, FormEvent } from 'react';
 import { Modal, ModalVariant, Button, Tabs, Tab, TabTitleText, Alert, Flex, FlexItem, Tooltip } from '@patternfly/react-core';
 import { ExpandIcon, CompressIcon } from '@patternfly/react-icons';
-import { Schedule, ScheduleFormData, Entity, HaServicesCatalog, DeviceTriggerItem, DynamicControlConfig } from '../types';
+import { Schedule, ScheduleFormData, Entity, HaServicesCatalog, DeviceTriggerItem, DynamicControlConfig, HomeSettings } from '../types';
 import EntityTab from './tabs/EntityTab';
 import TimeTab from './tabs/TimeTab';
 import ReviewTab from './tabs/ReviewTab';
@@ -17,6 +17,7 @@ interface ScheduleModalProps {
     allEntities: Entity[];
     availableCategories: string[];
     haServicesCatalog: HaServicesCatalog;
+    homeSettings?: HomeSettings | null;
 }
 
 const DEFAULT_DYNAMIC_CONFIG: DynamicControlConfig = {
@@ -199,7 +200,8 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
     isDuplicating,
     allEntities,
     availableCategories,
-    haServicesCatalog
+    haServicesCatalog,
+    homeSettings
 }) => {
     const [activeTabKey, setActiveTabKey] = useState<string | number>(0);
     const [formData, setFormData] = useState<ScheduleFormData>(DEFAULT_FORM_DATA);
@@ -919,6 +921,7 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({
                         isNextDisabled={!isTabValid(2)} 
                         allEntities={allEntities} 
                         haServicesCatalog={haServicesCatalog}
+                        homeSettings={homeSettings}
                     />
                 </Tab>
                 <Tab eventKey={2} title={<TabTitleText>3. Options &amp; Review</TabTitleText>}>

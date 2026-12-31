@@ -13,6 +13,8 @@ from storage import (
     load_persisted_timers,
     upsert_persisted_auto_off_timer,
     remove_persisted_auto_off_timer,
+    upsert_persisted_deferred_guard,
+    remove_persisted_deferred_guard,
 )
 from ha_client import (
     get_entity_state,
@@ -283,29 +285,38 @@ def run_scheduled_action(schedule_id, details, which="start", custom_entities=No
                             log.info(f"🛡️ Safety Guard: {msg}")
                             trace.add_step(f"Safety Guard ({eid})", "warn", msg)
                         deferred_count += 1
+                        guard_entry = {
+                            "schedule_id": schedule_id,
+                            "schedule_name": details.get("name", schedule_id),
+                            "guard_sensor": guard_sensor,
+                            "operator": op,
+                            "allowed_state": allowed_val,
+                            "which": which,
+                            "details": details,
+                            "service_override": service_override,
+                            "enqueued_at": time.time()
+                        }
                         with state.GUARD_QUEUE_LOCK:
-                            state.DEFERRED_GUARD_QUEUE[eid] = {
-                                "schedule_id": schedule_id,
-                                "guard_sensor": guard_sensor,
-                                "operator": op,
-                                "allowed_state": allowed_val,
-                                "which": which,
-                                "details": details,
-                                "service_override": service_override,
-                                "enqueued_at": time.time()
-                            }
+                            state.DEFERRED_GUARD_QUEUE[eid] = guard_entry
+                        upsert_persisted_deferred_guard(eid, guard_entry)
                         continue
                     else:
                         trace.add_step(f"Safety Guard ({eid})", "pass", f"'{guard_sensor}' is '{curr_sensor_state}' ({op} '{allowed_val}')")
 
         with state.GUARD_QUEUE_LOCK:
-            state.DEFERRED_GUARD_QUEUE.pop(eid, None)
+            popped_existing = state.DEFERRED_GUARD_QUEUE.pop(eid, None)
+        if popped_existing is not None:
+            remove_persisted_deferred_guard(eid)
         safe_entity_ids.append(eid)
 
     with state.GUARD_QUEUE_LOCK:
+        cleared_opposite = []
         for eid in entity_ids:
             if eid in state.DEFERRED_GUARD_QUEUE and state.DEFERRED_GUARD_QUEUE[eid]["which"] != which:
                 state.DEFERRED_GUARD_QUEUE.pop(eid, None)
+                cleared_opposite.append(eid)
+    for eid in cleared_opposite:
+        remove_persisted_deferred_guard(eid)
 
     # Primary Action Call (Skip placeholder notify.notify when dedicated notification_config handles delivery)
     is_dummy_notify = (

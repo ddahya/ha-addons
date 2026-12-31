@@ -19,6 +19,7 @@ from storage import (
     load_persisted_timers,
     upsert_persisted_hold_timer,
     remove_persisted_hold_timer,
+    remove_persisted_deferred_guard,
 )
 from ha_client import get_entity_state, seed_entity_state_cache, evaluate_ha_template
 from evaluators import (
@@ -303,6 +304,9 @@ def start_ha_websocket():
                                 if item.get("guard_sensor") == evt_entity
                             ]
 
+                        for tid in expired_targets:
+                            remove_persisted_deferred_guard(tid)
+
                         for target_eid, item in matching_deferred:
                             op = item.get("operator", "==")
                             allowed_val = item.get("allowed_state", "off")
@@ -310,6 +314,7 @@ def start_ha_websocket():
                                 log.info(f"🛡️ Safety Guard Cleared: '{evt_entity}' is now '{new_state_val}'. Executing deferred {item['which']} action for '{target_eid}'.")
                                 with state.GUARD_QUEUE_LOCK:
                                     state.DEFERRED_GUARD_QUEUE.pop(target_eid, None)
+                                remove_persisted_deferred_guard(target_eid)
                                 threading.Thread(
                                     target=run_scheduled_action,
                                     args=(

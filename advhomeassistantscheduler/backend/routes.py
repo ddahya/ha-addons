@@ -26,6 +26,15 @@ from storage import (
     get_traces_for_schedule,
     clear_traces_for_schedule,
     load_persisted_timers,
+    remove_persisted_deferred_guard,
+)
+from home_settings import (
+    get_home_settings,
+    save_home_settings,
+    reconcile_managed_sensors,
+    get_managed_sensors_status,
+    calibrate_pv_from_ha_history,
+    LIVE_SENSOR_SNAPSHOT,
 )
 from ha_client import get_entity_state, get_entity_state_obj, get_current_sun_attrs, seed_entity_state_cache
 from evaluators import is_within_date_range, is_time_within_window
@@ -522,6 +531,90 @@ def api_reload_schedules():
     state.EVENT_EXECUTOR.submit(seed_entity_state_cache)
     log.info(f"🔄 Reloaded {count} schedule(s) from disk via UI.")
     return jsonify({"message": f"Reloaded {count} schedule(s) from disk.", "count": count})
+
+@app.route("/api/home-settings", methods=["GET"])
+def api_get_home_settings():
+    settings = get_home_settings()
+    try:
+        reconcile_managed_sensors(settings, allow_delete=False)
+    except Exception:
+        pass
+    return jsonify({
+        "settings": settings,
+        "managed_sensors": get_managed_sensors_status(settings),
+        "live_summary": dict(LIVE_SENSOR_SNAPSHOT),
+    })
+
+
+@app.route("/api/home-settings", methods=["PUT"])
+def api_save_home_settings():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"message": "Invalid settings payload"}), 400
+    saved = save_home_settings(payload)
+    try:
+        reconcile_managed_sensors(saved, allow_delete=True)
+    except Exception as e:
+        log.warning(f"Error reconciling managed sensors after save: {e}")
+    return jsonify({
+        "message": "Home settings saved.",
+        "settings": saved,
+        "managed_sensors": get_managed_sensors_status(saved),
+        "live_summary": dict(LIVE_SENSOR_SNAPSHOT),
+    })
+
+
+@app.route("/api/home-settings/pv-calibrate", methods=["POST"])
+def api_calibrate_pv():
+    payload = request.get_json(silent=True) or {}
+    settings = get_home_settings()
+    inv_entity = (payload.get("inverter_power_entity") or settings.get("solar_pv", {}).get("inverter_power_entity") or "").strip()
+    days = payload.get("days", 7)
+    min_elev = payload.get("min_elevation_deg", settings.get("solar_pv", {}).get("min_elevation_deg", 6))
+    exponent = payload.get("elevation_exponent", settings.get("solar_pv", {}).get("elevation_exponent", 1.25))
+    result = calibrate_pv_from_ha_history(inv_entity, days=days, min_elevation_deg=min_elev, elevation_exponent=exponent)
+    status_code = 200 if result.get("ok") else 400
+    return jsonify(result), status_code
+
+
+@app.route("/api/safety/overview", methods=["GET"])
+def api_safety_overview():
+    persisted = load_persisted_timers()
+    hold_timers = []
+    for k, v in (persisted.get("hold_timers") or {}).items():
+        if isinstance(v, dict):
+            hold_timers.append({"key": k, **v})
+    auto_off_timers = []
+    for sid, v in (persisted.get("auto_off_timers") or {}).items():
+        if isinstance(v, dict):
+            auto_off_timers.append({"schedule_id": sid, **v})
+    deferred_guards = []
+    with state.GUARD_QUEUE_LOCK:
+        for eid, item in state.DEFERRED_GUARD_QUEUE.items():
+            deferred_guards.append({
+                "target_entity": eid,
+                "schedule_id": item.get("schedule_id"),
+                "schedule_name": item.get("schedule_name") or (item.get("details") or {}).get("name") or item.get("schedule_id"),
+                "guard_sensor": item.get("guard_sensor"),
+                "operator": item.get("operator", "=="),
+                "allowed_state": item.get("allowed_state", "off"),
+                "which": item.get("which", "start"),
+                "enqueued_at": item.get("enqueued_at"),
+            })
+    return jsonify({
+        "hold_timers": hold_timers,
+        "auto_off_timers": auto_off_timers,
+        "deferred_guards": deferred_guards,
+    })
+
+
+@app.route("/api/safety/deferred-guard/<path:entity_id>", methods=["DELETE"])
+def api_clear_deferred_guard(entity_id):
+    with state.GUARD_QUEUE_LOCK:
+        state.DEFERRED_GUARD_QUEUE.pop(entity_id, None)
+    remove_persisted_deferred_guard(entity_id)
+    return jsonify({"message": f"Cleared deferred guard for {entity_id}."})
+
 
 @app.route("/api/app/restart", methods=["POST"])
 def api_restart_app():

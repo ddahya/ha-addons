@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import {
     Card, CardBody, Grid, GridItem, FormGroup, NumberInput, TextInput,
-    Checkbox, TimePicker, Flex, FlexItem, Divider, Label, ExpandableSection
+    Checkbox, TimePicker, Flex, FlexItem, Divider, Label, ExpandableSection, Button
 } from '@patternfly/react-core';
 import { ShieldAltIcon, BoltIcon, ClockIcon } from '@patternfly/react-icons';
-import { DynamicControlConfig, Entity } from '../../../types';
+import { DynamicControlConfig, Entity, HomeSettings } from '../../../types';
 import SearchableEntitySelect from '../../SearchableEntitySelect';
 
 const fmtNum = (val: string | number | undefined | null): number | '' => {
@@ -16,15 +16,19 @@ const fmtNum = (val: string | number | undefined | null): number | '' => {
 interface AdaptiveOverridesSectionProps {
     config: DynamicControlConfig;
     update: (field: keyof DynamicControlConfig, val: any) => void;
+    onChangeConfig?: (next: DynamicControlConfig) => void;
     allEntities: Entity[];
     presenceCandidates: Entity[];
+    homeSettings?: HomeSettings | null;
 }
 
 export const AdaptiveOverridesSection: React.FC<AdaptiveOverridesSectionProps> = ({
     config,
     update,
+    onChangeConfig,
     allEntities,
     presenceCandidates,
+    homeSettings,
 }) => {
     const [presencePickerVal, setPresencePickerVal] = useState('');
 
@@ -72,6 +76,37 @@ export const AdaptiveOverridesSection: React.FC<AdaptiveOverridesSectionProps> =
                             </Flex>
                         }
                     >
+                        {homeSettings && onChangeConfig && (
+                            <Flex
+                                justifyContent={{ default: 'justifyContentSpaceBetween' }}
+                                alignItems={{ default: 'alignItemsCenter' }}
+                                className="pf-v5-u-mt-sm pf-v5-u-p-sm"
+                                style={{ backgroundColor: '#0F172A', border: '1px solid #334155', borderRadius: '8px' }}
+                            >
+                                <FlexItem style={{ fontSize: '12px', color: '#CBD5E1' }}>
+                                    🏠 <b>Home Defaults:</b> {homeSettings.house.default_movement_threshold}% min move · {homeSettings.house.default_evening_hold_elevation}° evening hold · {homeSettings.house.default_manual_override_minutes}m override · Ceiling {homeSettings.house.default_manual_close_acts_as_ceiling ? 'ON' : 'OFF'}
+                                    {homeSettings.enabled_features.global_pause && homeSettings.global_pause.pause_entity ? ` · Pause: ${homeSettings.global_pause.pause_entity}` : ''}
+                                </FlexItem>
+                                <FlexItem>
+                                    <Button
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={() => onChangeConfig({
+                                            ...config,
+                                            movement_threshold: homeSettings.house.default_movement_threshold,
+                                            evening_hold_elevation: homeSettings.house.default_evening_hold_elevation,
+                                            manual_override_minutes: homeSettings.house.default_manual_override_minutes,
+                                            drive_time_seconds: homeSettings.house.default_drive_time_seconds,
+                                            manual_close_acts_as_ceiling: homeSettings.house.default_manual_close_acts_as_ceiling,
+                                            pause_entity: homeSettings.enabled_features.global_pause ? homeSettings.global_pause.pause_entity : config.pause_entity,
+                                            pause_state: homeSettings.enabled_features.global_pause ? homeSettings.global_pause.pause_state : config.pause_state,
+                                        })}
+                                    >
+                                        Apply Home Defaults
+                                    </Button>
+                                </FlexItem>
+                            </Flex>
+                        )}
                         <Grid hasGutter md={6} className="pf-v5-u-mt-md">
                             {/* Force Pause */}
                             <GridItem span={12} lg={7}>

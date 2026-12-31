@@ -1,5 +1,8 @@
 // /addons/scheduler_unified/frontend/src/api.ts
-import { Schedule, Entity, SunTimesData, HaServicesCatalog, TraceRunItem } from './types';
+import {
+    Schedule, Entity, SunTimesData, HaServicesCatalog, TraceRunItem,
+    HomeSettings, HomeSettingsResponse, PvCalibrationResult, SafetyOverviewResponse
+} from './types';
 
 const API_BASE = 'api';
 
@@ -192,5 +195,56 @@ export async function restartAddon(): Promise<{ message: string }> {
         const err = await response.json().catch(() => ({ message: 'Failed to restart add-on' }));
         throw new Error(err.message || `HTTP error! status: ${response.status}`);
     }
+    return await response.json();
+}
+
+export async function fetchHomeSettings(): Promise<HomeSettingsResponse> {
+    const response = await fetch(`${API_BASE}/home-settings`);
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function saveHomeSettings(settings: HomeSettings): Promise<HomeSettingsResponse> {
+    const response = await fetch(`${API_BASE}/home-settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings),
+    });
+    if (!response.ok) {
+        const err = await response.json().catch(() => ({ message: 'Failed to save home settings' }));
+        throw new Error(err.message || `HTTP error! status: ${response.status}`);
+    }
+    return await response.json();
+}
+
+export async function calibratePvFromHistory(params: {
+    inverter_power_entity: string;
+    days?: number;
+    min_elevation_deg?: number;
+    elevation_exponent?: number;
+}): Promise<PvCalibrationResult> {
+    const response = await fetch(`${API_BASE}/home-settings/pv-calibrate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+    });
+    const data = await response.json().catch(() => ({ ok: false, message: 'Calibration failed' }));
+    if (!response.ok) {
+        throw new Error(data.message || `HTTP error! status: ${response.status}`);
+    }
+    return data;
+}
+
+export async function fetchSafetyOverview(): Promise<SafetyOverviewResponse> {
+    const response = await fetch(`${API_BASE}/safety/overview`);
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}
+
+export async function clearDeferredGuard(entityId: string): Promise<{ message: string }> {
+    const response = await fetch(`${API_BASE}/safety/deferred-guard/${encodeURIComponent(entityId)}`, {
+        method: 'DELETE',
+    });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
     return await response.json();
 }

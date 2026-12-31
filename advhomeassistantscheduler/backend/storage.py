@@ -97,7 +97,7 @@ def get_timers_file_path():
 def load_persisted_timers():
     with state.PERSISTED_TIMERS_LOCK:
         path = get_timers_file_path()
-        default_data = {"hold_timers": {}, "auto_off_timers": {}}
+        default_data = {"hold_timers": {}, "auto_off_timers": {}, "deferred_guards": {}}
         if not os.path.exists(path):
             return default_data
         try:
@@ -107,9 +107,11 @@ def load_persisted_timers():
                 return default_data
             hold = raw.get("hold_timers")
             auto_off = raw.get("auto_off_timers")
+            deferred = raw.get("deferred_guards")
             return {
                 "hold_timers": hold if isinstance(hold, dict) else {},
                 "auto_off_timers": auto_off if isinstance(auto_off, dict) else {},
+                "deferred_guards": deferred if isinstance(deferred, dict) else {},
             }
         except Exception as e:
             log.warning(f"Could not load active_timers.json: {e}")
@@ -122,10 +124,24 @@ def save_persisted_timers(data):
             payload = {
                 "hold_timers": data.get("hold_timers", {}) if isinstance(data, dict) else {},
                 "auto_off_timers": data.get("auto_off_timers", {}) if isinstance(data, dict) else {},
+                "deferred_guards": data.get("deferred_guards", {}) if isinstance(data, dict) else {},
             }
             atomic_write_json(path, payload, indent=2)
     except Exception as e:
         log.debug(f"Could not persist active_timers.json: {e}")
+
+def upsert_persisted_deferred_guard(entity_id, entry):
+    with state.PERSISTED_TIMERS_LOCK:
+        data = load_persisted_timers()
+        data["deferred_guards"][str(entity_id)] = entry
+        save_persisted_timers(data)
+
+def remove_persisted_deferred_guard(entity_id):
+    with state.PERSISTED_TIMERS_LOCK:
+        data = load_persisted_timers()
+        if str(entity_id) in data["deferred_guards"]:
+            data["deferred_guards"].pop(str(entity_id), None)
+            save_persisted_timers(data)
 
 def upsert_persisted_hold_timer(key_str, entry):
     with state.PERSISTED_TIMERS_LOCK:
