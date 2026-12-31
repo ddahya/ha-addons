@@ -97,6 +97,7 @@ export const DynamicControlPanel: React.FC<DynamicControlPanelProps> = ({
                 sensorEntities={sensorEntities}
                 inputNumberEntities={inputNumberEntities}
                 domainServices={domainServices}
+                sunEntity={allEntities.find(e => e.entity_id === 'sun.sun')}
             />
             <AdaptiveThresholdsSection
                 config={config}

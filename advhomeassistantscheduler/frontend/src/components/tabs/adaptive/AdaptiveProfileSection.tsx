@@ -9,6 +9,7 @@ import {
     DynamicControlConfig, DynamicProfileType, Entity
 } from '../../../types';
 import SearchableEntitySelect from '../../SearchableEntitySelect';
+import { WindowCompass } from './WindowCompass';
 
 const fmtNum = (val: string | number | undefined | null): number | '' => {
     if (val === undefined || val === null || val === '') return '';
@@ -25,6 +26,7 @@ interface AdaptiveProfileSectionProps {
     sensorEntities: Entity[];
     inputNumberEntities: Entity[];
     domainServices: { value: string; label: string }[];
+    sunEntity?: Entity;
 }
 
 export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
@@ -36,6 +38,7 @@ export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
     sensorEntities,
     inputNumberEntities,
     domainServices,
+    sunEntity,
 }) => {
     return (
         <GridItem span={12}>
@@ -83,62 +86,77 @@ export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
 
                         {profile === 'solar_cover' && (
                             <>
-                                <GridItem span={12} lg={3}>
-                                    <FormGroup label="Window Azimuth (°)" fieldId="dyn-win-azi">
-                                        <NumberInput
-                                            id="dyn-win-azi"
-                                            value={fmtNum(config.window_azimuth ?? 250)}
-                                            min={0}
-                                            max={360}
-                                            onMinus={() => update('window_azimuth', Math.max(0, Number(config.window_azimuth ?? 250) - 5))}
-                                            onPlus={() => update('window_azimuth', Math.min(360, Number(config.window_azimuth ?? 250) + 5))}
-                                            onChange={(e) => update('window_azimuth', Number(e.currentTarget.value) || 0)}
-                                            widthChars={4}
-                                        />
-                                        <FormHelperText><HelperText><HelperTextItem>0=N, 90=E, 180=S, 270=W</HelperTextItem></HelperText></FormHelperText>
-                                    </FormGroup>
+                                <GridItem span={12} lg={7}>
+                                    <Grid hasGutter>
+                                        <GridItem span={6}>
+                                            <FormGroup label="Window Azimuth (°)" fieldId="dyn-win-azi">
+                                                <NumberInput
+                                                    id="dyn-win-azi"
+                                                    value={fmtNum(config.window_azimuth ?? 250)}
+                                                    min={0}
+                                                    max={360}
+                                                    onMinus={() => update('window_azimuth', Math.max(0, Number(config.window_azimuth ?? 250) - 5))}
+                                                    onPlus={() => update('window_azimuth', Math.min(360, Number(config.window_azimuth ?? 250) + 5))}
+                                                    onChange={(e) => update('window_azimuth', Number(e.currentTarget.value) || 0)}
+                                                    widthChars={4}
+                                                />
+                                                <FormHelperText><HelperText><HelperTextItem>0=N, 90=E, 180=S, 270=W</HelperTextItem></HelperText></FormHelperText>
+                                            </FormGroup>
+                                        </GridItem>
+                                        <GridItem span={6}>
+                                            <FormGroup label="Min Sun Elevation (°)" fieldId="dyn-min-el">
+                                                <NumberInput
+                                                    id="dyn-min-el"
+                                                    value={fmtNum(config.min_sun_elevation ?? 6)}
+                                                    min={0}
+                                                    max={90}
+                                                    onMinus={() => update('min_sun_elevation', Math.max(0, Number(config.min_sun_elevation ?? 6) - 1))}
+                                                    onPlus={() => update('min_sun_elevation', Math.min(90, Number(config.min_sun_elevation ?? 6) + 1))}
+                                                    onChange={(e) => update('min_sun_elevation', Number(e.currentTarget.value) || 0)}
+                                                    widthChars={3}
+                                                />
+                                            </FormGroup>
+                                        </GridItem>
+                                        <GridItem span={6}>
+                                            <FormGroup label="FOV Left (°)" fieldId="dyn-fov-l">
+                                                <NumberInput
+                                                    id="dyn-fov-l"
+                                                    value={fmtNum(config.fov_left ?? 90)}
+                                                    min={0}
+                                                    max={180}
+                                                    onMinus={() => update('fov_left', Math.max(0, Number(config.fov_left ?? 90) - 5))}
+                                                    onPlus={() => update('fov_left', Math.min(180, Number(config.fov_left ?? 90) + 5))}
+                                                    onChange={(e) => update('fov_left', Number(e.currentTarget.value) || 0)}
+                                                    widthChars={4}
+                                                />
+                                            </FormGroup>
+                                        </GridItem>
+                                        <GridItem span={6}>
+                                            <FormGroup label="FOV Right (°)" fieldId="dyn-fov-r">
+                                                <NumberInput
+                                                    id="dyn-fov-r"
+                                                    value={fmtNum(config.fov_right ?? 90)}
+                                                    min={0}
+                                                    max={180}
+                                                    onMinus={() => update('fov_right', Math.max(0, Number(config.fov_right ?? 90) - 5))}
+                                                    onPlus={() => update('fov_right', Math.min(180, Number(config.fov_right ?? 90) + 5))}
+                                                    onChange={(e) => update('fov_right', Number(e.currentTarget.value) || 0)}
+                                                    widthChars={4}
+                                                />
+                                            </FormGroup>
+                                        </GridItem>
+                                    </Grid>
                                 </GridItem>
-                                <GridItem span={6} lg={3}>
-                                    <FormGroup label="FOV Left (°)" fieldId="dyn-fov-l">
-                                        <NumberInput
-                                            id="dyn-fov-l"
-                                            value={fmtNum(config.fov_left ?? 90)}
-                                            min={0}
-                                            max={180}
-                                            onMinus={() => update('fov_left', Math.max(0, Number(config.fov_left ?? 90) - 5))}
-                                            onPlus={() => update('fov_left', Math.min(180, Number(config.fov_left ?? 90) + 5))}
-                                            onChange={(e) => update('fov_left', Number(e.currentTarget.value) || 0)}
-                                            widthChars={4}
-                                        />
-                                    </FormGroup>
-                                </GridItem>
-                                <GridItem span={6} lg={3}>
-                                    <FormGroup label="FOV Right (°)" fieldId="dyn-fov-r">
-                                        <NumberInput
-                                            id="dyn-fov-r"
-                                            value={fmtNum(config.fov_right ?? 90)}
-                                            min={0}
-                                            max={180}
-                                            onMinus={() => update('fov_right', Math.max(0, Number(config.fov_right ?? 90) - 5))}
-                                            onPlus={() => update('fov_right', Math.min(180, Number(config.fov_right ?? 90) + 5))}
-                                            onChange={(e) => update('fov_right', Number(e.currentTarget.value) || 0)}
-                                            widthChars={4}
-                                        />
-                                    </FormGroup>
-                                </GridItem>
-                                <GridItem span={6} lg={3}>
-                                    <FormGroup label="Min Sun Elevation (°)" fieldId="dyn-min-el">
-                                        <NumberInput
-                                            id="dyn-min-el"
-                                            value={fmtNum(config.min_sun_elevation ?? 6)}
-                                            min={0}
-                                            max={90}
-                                            onMinus={() => update('min_sun_elevation', Math.max(0, Number(config.min_sun_elevation ?? 6) - 1))}
-                                            onPlus={() => update('min_sun_elevation', Math.min(90, Number(config.min_sun_elevation ?? 6) + 1))}
-                                            onChange={(e) => update('min_sun_elevation', Number(e.currentTarget.value) || 0)}
-                                            widthChars={3}
-                                        />
-                                    </FormGroup>
+                                <GridItem span={12} lg={5}>
+                                    <WindowCompass
+                                        windowAzimuth={Number(config.window_azimuth ?? 250)}
+                                        fovLeft={Number(config.fov_left ?? 90)}
+                                        fovRight={Number(config.fov_right ?? 90)}
+                                        minElevation={Number(config.min_sun_elevation ?? 6)}
+                                        maxElevation={Number(config.max_sun_elevation ?? 90)}
+                                        sunEntity={sunEntity}
+                                        onChangeAzimuth={(az) => update('window_azimuth', az)}
+                                    />
                                 </GridItem>
                                 <GridItem span={6} lg={4}>
                                     <FormGroup label="Max Sun Elevation (° — Eaves Cutoff)" fieldId="dyn-max-el">
