@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
     Card, CardBody, Title, Button, Checkbox, FormGroup, NumberInput, TextInput,
     Radio, FormSelect, FormSelectOption, Flex, FlexItem, Grid, GridItem,
@@ -8,7 +8,10 @@ import {
     HomeSettings, ManagedSensorStatus, LiveSensorSummary, Entity,
     SafetyOverviewResponse, PvCalibrationResult
 } from '../../types';
-import { calibratePvFromHistory, fetchSafetyOverview, clearDeferredGuard } from '../../api';
+import {
+    calibratePvFromHistory, fetchSafetyOverview, clearDeferredGuard,
+    uploadHouseImage, deleteHouseImage, getHouseImageUrl
+} from '../../api';
 import SearchableEntitySelect from '../SearchableEntitySelect';
 import { HouseRotationCompass } from './HouseRotationCompass';
 import { SetupWalkthrough } from './SetupWalkthrough';
@@ -75,6 +78,9 @@ export const MenuWorkspace: React.FC<MenuWorkspaceProps> = ({
     const [calibError, setCalibError] = useState<string | null>(null);
     const [safetyData, setSafetyData] = useState<SafetyOverviewResponse | null>(null);
     const [loadingSafety, setLoadingSafety] = useState(false);
+    const [imageVersion, setImageVersion] = useState<number>(() => Date.now());
+    const [isUploadingImage, setIsUploadingImage] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         setDraft(JSON.parse(JSON.stringify(settings)));
@@ -188,6 +194,42 @@ export const MenuWorkspace: React.FC<MenuWorkspaceProps> = ({
             addAlert(err.message || 'Failed to clear deferred guard.', 'danger');
         }
     };
+
+    const handleHouseImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setIsUploadingImage(true);
+        try {
+            const res = await uploadHouseImage(file);
+            setDraft(res.settings);
+            setImageVersion(Date.now());
+            await onSaveSettings(res.settings);
+        } catch (err: any) {
+            addAlert(err.message || 'Failed to upload house image.', 'danger');
+        } finally {
+            setIsUploadingImage(false);
+            if (fileInputRef.current) fileInputRef.current.value = '';
+        }
+    };
+
+    const handleHouseImageDelete = async () => {
+        setIsUploadingImage(true);
+        try {
+            const res = await deleteHouseImage();
+            setDraft(res.settings);
+            setImageVersion(Date.now());
+            await onSaveSettings(res.settings);
+        } catch (err: any) {
+            addAlert(err.message || 'Failed to remove house image.', 'danger');
+        } finally {
+            setIsUploadingImage(false);
+        }
+    };
+
+    const activeHouseImageUrl =
+        draft.house.use_custom_image && draft.house.custom_image_filename
+            ? getHouseImageUrl(imageVersion)
+            : null;
 
     return (
         <div style={{
@@ -375,8 +417,73 @@ export const MenuWorkspace: React.FC<MenuWorkspaceProps> = ({
                                 <HouseRotationCompass
                                     rotationDegrees={draft.house.rotation_degrees}
                                     sunEntity={sunEntity}
+                                    customImageUrl={activeHouseImageUrl}
                                     onChangeRotation={(deg) => setDraft(p => ({ ...p, house: { ...p.house, rotation_degrees: deg } }))}
                                 />
+                                <div style={{
+                                    marginTop: '10px',
+                                    padding: '10px 12px',
+                                    borderRadius: '8px',
+                                    backgroundColor: '#1E293B',
+                                    border: '1px solid #334155',
+                                }}>
+                                    <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: '#E2E8F0' }}>
+                                        Compass House Graphic
+                                    </div>
+                                    <Flex spaceItems={{ default: 'spaceItemsMd' }} className="pf-v5-u-mb-sm">
+                                        <FlexItem>
+                                            <Radio
+                                                id="hs-img-standard"
+                                                name="hs-img-mode"
+                                                label="Standard outline"
+                                                isChecked={!draft.house.use_custom_image}
+                                                onChange={() => setDraft(p => ({ ...p, house: { ...p.house, use_custom_image: false } }))}
+                                            />
+                                        </FlexItem>
+                                        <FlexItem>
+                                            <Radio
+                                                id="hs-img-custom"
+                                                name="hs-img-mode"
+                                                label="Uploaded house image"
+                                                isDisabled={!draft.house.custom_image_filename}
+                                                isChecked={Boolean(draft.house.use_custom_image && draft.house.custom_image_filename)}
+                                                onChange={() => setDraft(p => ({ ...p, house: { ...p.house, use_custom_image: true } }))}
+                                            />
+                                        </FlexItem>
+                                    </Flex>
+                                    <input
+                                        ref={fileInputRef}
+                                        type="file"
+                                        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                                        style={{ display: 'none' }}
+                                        onChange={handleHouseImageUpload}
+                                    />
+                                    <Flex spaceItems={{ default: 'spaceItemsSm' }}>
+                                        <FlexItem>
+                                            <Button
+                                                variant="secondary"
+                                                size="sm"
+                                                isDisabled={isUploadingImage}
+                                                onClick={() => fileInputRef.current?.click()}
+                                            >
+                                                {isUploadingImage ? 'Uploading...' : '📤 Upload House Image'}
+                                            </Button>
+                                        </FlexItem>
+                                        {draft.house.custom_image_filename && (
+                                            <FlexItem>
+                                                <Button
+                                                    variant="link"
+                                                    isDanger
+                                                    size="sm"
+                                                    isDisabled={isUploadingImage}
+                                                    onClick={handleHouseImageDelete}
+                                                >
+                                                    Remove
+                                                </Button>
+                                            </FlexItem>
+                                        )}
+                                    </Flex>
+                                </div>
                             </GridItem>
                         </Grid>
 

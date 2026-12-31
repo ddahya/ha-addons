@@ -614,6 +614,8 @@ export interface HomeSettings {
         default_manual_override_minutes: number;
         default_drive_time_seconds: number;
         default_manual_close_acts_as_ceiling: boolean;
+        use_custom_image?: boolean;
+        custom_image_filename?: string;
     };
     weather: {
         weather_entity: string;

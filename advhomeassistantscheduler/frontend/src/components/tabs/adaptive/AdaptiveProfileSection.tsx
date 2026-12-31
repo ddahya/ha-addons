@@ -11,6 +11,7 @@ import {
 } from '../../../types';
 import SearchableEntitySelect from '../../SearchableEntitySelect';
 import { WindowCompass } from './WindowCompass';
+import { getHouseImageUrl } from '../../../api';
 
 const fmtNum = (val: string | number | undefined | null): number | '' => {
     if (val === undefined || val === null || val === '') return '';
@@ -188,6 +189,12 @@ export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
                                         minElevation={Number(config.min_sun_elevation ?? 6)}
                                         maxElevation={Number(config.max_sun_elevation ?? 90)}
                                         sunEntity={sunEntity}
+                                        houseRotation={houseRot}
+                                        customImageUrl={
+                                            homeSettings?.house?.use_custom_image && homeSettings?.house?.custom_image_filename
+                                                ? getHouseImageUrl(homeSettings.house.custom_image_filename)
+                                                : null
+                                        }
                                         onChangeAzimuth={(az) => update('window_azimuth', az)}
                                     />
                                 </GridItem>

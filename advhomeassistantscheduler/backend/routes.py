@@ -34,6 +34,9 @@ from home_settings import (
     reconcile_managed_sensors,
     get_managed_sensors_status,
     calibrate_pv_from_ha_history,
+    get_house_image_path,
+    save_house_image_bytes,
+    delete_house_image,
     LIVE_SENSOR_SNAPSHOT,
 )
 from ha_client import get_entity_state, get_entity_state_obj, get_current_sun_attrs, seed_entity_state_cache
@@ -558,6 +561,50 @@ def api_save_home_settings():
         log.warning(f"Error reconciling managed sensors after save: {e}")
     return jsonify({
         "message": "Home settings saved.",
+        "settings": saved,
+        "managed_sensors": get_managed_sensors_status(saved),
+        "live_summary": dict(LIVE_SENSOR_SNAPSHOT),
+    })
+
+
+@app.route("/api/home-settings/house-image", methods=["GET"])
+def api_get_house_image():
+    path = get_house_image_path()
+    if not path:
+        return jsonify({"message": "No custom house image uploaded"}), 404
+    directory = os.path.dirname(path)
+    filename = os.path.basename(path)
+    resp = send_from_directory(directory, filename)
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/api/home-settings/house-image", methods=["POST"])
+def api_upload_house_image():
+    if "file" not in request.files:
+        return jsonify({"message": "No file uploaded"}), 400
+    f = request.files["file"]
+    if not f or not f.filename:
+        return jsonify({"message": "Empty filename"}), 400
+    ext = os.path.splitext(f.filename)[1].lower().lstrip(".") or "png"
+    raw = f.read()
+    try:
+        saved = save_house_image_bytes(raw, ext=ext)
+    except ValueError as e:
+        return jsonify({"message": str(e)}), 400
+    return jsonify({
+        "message": "House image uploaded.",
+        "settings": saved,
+        "managed_sensors": get_managed_sensors_status(saved),
+        "live_summary": dict(LIVE_SENSOR_SNAPSHOT),
+    })
+
+
+@app.route("/api/home-settings/house-image", methods=["DELETE"])
+def api_delete_house_image():
+    saved = delete_house_image()
+    return jsonify({
+        "message": "Custom house image removed.",
         "settings": saved,
         "managed_sensors": get_managed_sensors_status(saved),
         "live_summary": dict(LIVE_SENSOR_SNAPSHOT),

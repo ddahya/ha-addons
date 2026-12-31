@@ -4,6 +4,7 @@ import { Entity } from '../../types';
 interface HouseRotationCompassProps {
     rotationDegrees: number;
     sunEntity?: Entity;
+    customImageUrl?: string | null;
     onChangeRotation: (deg: number) => void;
 }
 
@@ -22,6 +23,7 @@ const normAz = (deg: number) => ((Math.round(deg) % 360) + 360) % 360;
 export const HouseRotationCompass: React.FC<HouseRotationCompassProps> = ({
     rotationDegrees,
     sunEntity,
+    customImageUrl,
     onChangeRotation,
 }) => {
     const svgRef = useRef<SVGSVGElement | null>(null);
@@ -96,6 +98,11 @@ export const HouseRotationCompass: React.FC<HouseRotationCompassProps> = ({
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
             >
+                <defs>
+                    <clipPath id="house-rot-compass-clip">
+                        <circle cx={cx} cy={cy} r={outerR - 14} />
+                    </clipPath>
+                </defs>
                 <circle cx={cx} cy={cy} r={outerR} fill="#111827" stroke="#334155" strokeWidth="1.5" />
                 <circle cx={cx} cy={cy} r={outerR * 0.65} fill="none" stroke="#1E293B" strokeDasharray="3 3" />
 
@@ -146,21 +153,40 @@ export const HouseRotationCompass: React.FC<HouseRotationCompassProps> = ({
                 />
                 <circle cx={frontTip.x} cy={frontTip.y} r="5" fill="#F59E0B" stroke="#0F172A" strokeWidth="1.5" />
 
-                {/* Rotated house footprint */}
-                <g transform={`rotate(${rot} ${cx} ${cy})`}>
-                    <rect
-                        x={cx - 26} y={cy - 22} width="52" height="44" rx="5"
-                        fill="#1E293B" stroke="#64748B" strokeWidth="2"
-                    />
-                    {/* Highlighted North / Front facade */}
-                    <line x1={cx - 22} y1={cy - 22} x2={cx + 22} y2={cy - 22} stroke="#F59E0B" strokeWidth="4" strokeLinecap="round" />
-                </g>
+                {/* Rotated house image or geometric footprint */}
+                {customImageUrl ? (
+                    <g clipPath="url(#house-rot-compass-clip)">
+                        <g transform={`rotate(${rot} ${cx} ${cy})`}>
+                            <image
+                                href={customImageUrl}
+                                x={cx - (outerR - 14)}
+                                y={cy - (outerR - 14)}
+                                width={(outerR - 14) * 2}
+                                height={(outerR - 14) * 2}
+                                preserveAspectRatio="xMidYMid slice"
+                            />
+                        </g>
+                    </g>
+                ) : (
+                    <g transform={`rotate(${rot} ${cx} ${cy})`}>
+                        <rect
+                            x={cx - 26} y={cy - 22} width="52" height="44" rx="5"
+                            fill="#1E293B" stroke="#64748B" strokeWidth="2"
+                        />
+                        {/* Highlighted North / Front facade */}
+                        <line x1={cx - 22} y1={cy - 22} x2={cx + 22} y2={cy - 22} stroke="#F59E0B" strokeWidth="4" strokeLinecap="round" />
+                    </g>
+                )}
 
                 {/* Center rotation readout */}
+                <rect
+                    x={cx - 22} y={cy - 10} width="44" height="20" rx="10"
+                    fill="rgba(15, 23, 42, 0.82)" stroke="#334155" strokeWidth="1"
+                />
                 <text
-                    x={cx} y={cy + 2}
+                    x={cx} y={cy + 1}
                     textAnchor="middle" dominantBaseline="central"
-                    fill="#F8FAFC" fontSize="13" fontWeight="700"
+                    fill="#F8FAFC" fontSize="11.5" fontWeight="700"
                 >
                     {rot > 0 ? `+${rot}°` : `${rot}°`}
                 </text>

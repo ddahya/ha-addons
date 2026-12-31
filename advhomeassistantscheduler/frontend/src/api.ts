@@ -248,3 +248,29 @@ export async function clearDeferredGuard(entityId: string): Promise<{ message: s
     if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
     return await response.json();
 }
+
+export function getHouseImageUrl(version?: string | number): string {
+    return `${API_BASE}/home-settings/house-image${version ? `?v=${version}` : ''}`;
+}
+
+export async function uploadHouseImage(file: File): Promise<HomeSettingsResponse> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await fetch(`${API_BASE}/home-settings/house-image`, {
+        method: 'POST',
+        body: formData,
+    });
+    const data = await response.json().catch(() => ({ message: 'Failed to upload image' }));
+    if (!response.ok) {
+        throw new Error(data.message || `HTTP error! status: ${response.status}`);
+    }
+    return data;
+}
+
+export async function deleteHouseImage(): Promise<HomeSettingsResponse> {
+    const response = await fetch(`${API_BASE}/home-settings/house-image`, {
+        method: 'DELETE',
+    });
+    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+    return await response.json();
+}

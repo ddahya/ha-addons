@@ -8,6 +8,8 @@ interface WindowCompassProps {
     minElevation?: number;
     maxElevation?: number;
     sunEntity?: Entity;
+    houseRotation?: number;
+    customImageUrl?: string | null;
     onChangeAzimuth: (azimuth: number) => void;
 }
 
@@ -56,6 +58,8 @@ export const WindowCompass: React.FC<WindowCompassProps> = ({
     minElevation = 6,
     maxElevation = 90,
     sunEntity,
+    houseRotation = 0,
+    customImageUrl,
     onChangeAzimuth,
 }) => {
     const svgRef = useRef<SVGSVGElement | null>(null);
@@ -138,6 +142,11 @@ export const WindowCompass: React.FC<WindowCompassProps> = ({
                 onPointerCancel={handlePointerUp}
                 aria-label="Interactive window azimuth compass"
             >
+                <defs>
+                    <clipPath id="win-compass-house-clip">
+                        <circle cx={cx} cy={cy} r={46} />
+                    </clipPath>
+                </defs>
                 {/* Outer compass ring */}
                 <circle cx={cx} cy={cy} r={outerR} fill="#1E293B" stroke="#475569" strokeWidth="1.5" />
                 <circle cx={cx} cy={cy} r={54} fill="none" stroke="#334155" strokeWidth="1" strokeDasharray="3 3" />
@@ -180,30 +189,49 @@ export const WindowCompass: React.FC<WindowCompassProps> = ({
                 />
                 <circle cx={dirTip.x} cy={dirTip.y} r="4.5" fill="#F59E0B" stroke="#0F172A" strokeWidth="1.5" />
 
-                {/* Rotated house/window box in center */}
-                <g transform={`rotate(${winAz} ${cx} ${cy})`}>
-                    <rect
-                        x={cx - 18} y={cy - 18}
-                        width={36} height={36}
-                        rx={3}
-                        fill="#0F172A"
-                        stroke="#64748B"
-                        strokeWidth="1.5"
-                    />
-                    {/* Highlighted window facade edge (top = facing windowAzimuth) */}
-                    <line
-                        x1={cx - 14} y1={cy - 18}
-                        x2={cx + 14} y2={cy - 18}
-                        stroke="#F59E0B"
-                        strokeWidth="4"
-                        strokeLinecap="round"
-                    />
-                </g>
+                {/* Rotated house image or geometric box in center */}
+                {customImageUrl ? (
+                    <g clipPath="url(#win-compass-house-clip)">
+                        <g transform={`rotate(${houseRotation} ${cx} ${cy})`}>
+                            <image
+                                href={customImageUrl}
+                                x={cx - 46}
+                                y={cy - 46}
+                                width={92}
+                                height={92}
+                                preserveAspectRatio="xMidYMid slice"
+                            />
+                        </g>
+                    </g>
+                ) : (
+                    <g transform={`rotate(${winAz} ${cx} ${cy})`}>
+                        <rect
+                            x={cx - 18} y={cy - 18}
+                            width={36} height={36}
+                            rx={3}
+                            fill="#0F172A"
+                            stroke="#64748B"
+                            strokeWidth="1.5"
+                        />
+                        {/* Highlighted window facade edge (top = facing windowAzimuth) */}
+                        <line
+                            x1={cx - 14} y1={cy - 18}
+                            x2={cx + 14} y2={cy - 18}
+                            stroke="#F59E0B"
+                            strokeWidth="4"
+                            strokeLinecap="round"
+                        />
+                    </g>
+                )}
+                <rect
+                    x={cx - 19} y={cy - 9} width={38} height={18} rx={9}
+                    fill="rgba(15, 23, 42, 0.84)" stroke="#334155" strokeWidth="1"
+                />
                 <text
-                    x={cx} y={cy + 4}
+                    x={cx} y={cy + 3.5}
                     textAnchor="middle"
                     fill="#F8FAFC"
-                    fontSize="11"
+                    fontSize="10.5"
                     fontWeight="700"
                 >
                     {Math.round(winAz)}°

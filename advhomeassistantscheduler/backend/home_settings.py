@@ -99,6 +99,8 @@ def default_home_settings():
             "default_manual_override_minutes": 60,
             "default_drive_time_seconds": 45,
             "default_manual_close_acts_as_ceiling": True,
+            "use_custom_image": False,
+            "custom_image_filename": "",
         },
         "weather": {
             "weather_entity": "",
@@ -167,6 +169,58 @@ def get_home_settings_path():
         fallback = "/data/state"
         os.makedirs(fallback, exist_ok=True)
         return os.path.join(fallback, "house_settings.json")
+
+
+def get_house_image_path(settings=None):
+    if settings is None:
+        settings = get_home_settings()
+    fname = (settings.get("house") or {}).get("custom_image_filename") or ""
+    if not fname or "/" in fname or "\\" in fname or ".." in fname:
+        return None
+    state_dir = os.path.dirname(get_home_settings_path())
+    full = os.path.join(state_dir, fname)
+    return full if os.path.isfile(full) else None
+
+
+def save_house_image_bytes(raw_bytes, ext="png"):
+    ext_clean = str(ext or "png").lower().lstrip(".")
+    if ext_clean not in ("png", "jpg", "jpeg", "webp"):
+        raise ValueError("Unsupported image format. Please use PNG, JPG, or WebP.")
+    if not raw_bytes or len(raw_bytes) > 5 * 1024 * 1024:
+        raise ValueError("Image must be non-empty and under 5 MB.")
+    state_dir = os.path.dirname(get_home_settings_path())
+    os.makedirs(state_dir, exist_ok=True)
+    # Remove any old house_image.* files
+    for old_ext in ("png", "jpg", "jpeg", "webp"):
+        old_p = os.path.join(state_dir, f"house_image.{old_ext}")
+        if os.path.exists(old_p):
+            try:
+                os.remove(old_p)
+            except Exception:
+                pass
+    fname = f"house_image.{ext_clean}"
+    target = os.path.join(state_dir, fname)
+    with open(target, "wb") as f:
+        f.write(raw_bytes)
+    settings = get_home_settings()
+    settings["house"]["use_custom_image"] = True
+    settings["house"]["custom_image_filename"] = fname
+    return save_home_settings(settings)
+
+
+def delete_house_image():
+    state_dir = os.path.dirname(get_home_settings_path())
+    for old_ext in ("png", "jpg", "jpeg", "webp"):
+        old_p = os.path.join(state_dir, f"house_image.{old_ext}")
+        if os.path.exists(old_p):
+            try:
+                os.remove(old_p)
+            except Exception:
+                pass
+    settings = get_home_settings()
+    settings["house"]["use_custom_image"] = False
+    settings["house"]["custom_image_filename"] = ""
+    return save_home_settings(settings)
 
 
 def load_home_settings():
