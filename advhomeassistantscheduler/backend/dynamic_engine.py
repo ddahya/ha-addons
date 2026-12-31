@@ -108,12 +108,11 @@ def check_manual_override_event(evt_entity, old_state_obj, new_state_obj):
                 cmd_target = last_cmd.get("value")
                 new_pos = (new_state_obj.get("attributes") or {}).get("current_position")
                 old_pos = (old_state_obj.get("attributes") or {}).get("current_position") if isinstance(old_state_obj, dict) else None
-                ref_pos = rt["virtual_positions"].get(evt_entity)
-                if ref_pos is None:
-                    ref_pos = old_pos
-                if cmd_target is not None and new_pos is not None and ref_pos is not None:
+                # Compare against HA's actual old_pos (NOT virtual_positions, which record_commanded_entity
+                # already pre-set to cmd_target before the motor starts moving!)
+                if cmd_target is not None and new_pos is not None and old_pos is not None:
                     try:
-                        prev_dist = abs(float(ref_pos) - float(cmd_target))
+                        prev_dist = abs(float(old_pos) - float(cmd_target))
                         new_dist = abs(float(new_pos) - float(cmd_target))
                         if new_dist >= prev_dist + 5.0:
                             reversed_by_user = True

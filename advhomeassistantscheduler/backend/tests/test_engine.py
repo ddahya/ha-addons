@@ -776,10 +776,21 @@ class TestEveningHoldAndManualOverride(unittest.TestCase):
 
             rt = dynamic_engine.get_runtime_entry("kitchen-reversal-test")
             rt["status"] = "idle"
-            rt["virtual_positions"]["cover.kitchen_cover"] = 17.0
-            rt["last_commanded"]["cover.kitchen_cover"] = {"ts": _time.time(), "value": 100}
+            # Simulate record_commanded_entity pre-setting virtual_positions to target (78) while blind is still at 100
+            rt["virtual_positions"]["cover.kitchen_cover"] = 78.0
+            rt["last_commanded"]["cover.kitchen_cover"] = {"ts": _time.time(), "value": 78}
+
+            # 0) Initial 'closing' event at pos=100 right after command -> MUST NOT trigger false override!
+            dynamic_engine.check_manual_override_event(
+                "cover.kitchen_cover",
+                {"state": "open", "attributes": {"current_position": 100}},
+                {"state": "closing", "attributes": {"current_position": 100}},
+            )
+            self.assertEqual(rt["manual_overrides"], {})
 
             # 1) Normal travel toward commanded 100% (17 -> 100) within 45s -> ignored, syncs virtual_positions
+            rt["virtual_positions"]["cover.kitchen_cover"] = 100.0
+            rt["last_commanded"]["cover.kitchen_cover"] = {"ts": _time.time(), "value": 100}
             dynamic_engine.check_manual_override_event(
                 "cover.kitchen_cover",
                 {"state": "opening", "attributes": {"current_position": 17}},
