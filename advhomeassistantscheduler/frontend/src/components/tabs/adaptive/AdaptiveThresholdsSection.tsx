@@ -1,11 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
     Card, CardHeader, CardBody, Grid, GridItem, FormGroup, FormSelect,
     FormSelectOption, NumberInput, TextInput, Checkbox, TimePicker,
     Button, Flex, FlexItem, Divider
 } from '@patternfly/react-core';
 import { FilterIcon, PlusCircleIcon, TimesIcon } from '@patternfly/react-icons';
-import { DynamicControlConfig, HysteresisRuleItem, Entity } from '../../../types';
+import { DynamicControlConfig, HysteresisRuleItem, Entity, HomeSettings } from '../../../types';
 import SearchableEntitySelect from '../../SearchableEntitySelect';
 
 const fmtNum = (val: string | number | undefined | null): number | '' => {
@@ -17,20 +17,28 @@ const fmtNum = (val: string | number | undefined | null): number | '' => {
 interface AdaptiveThresholdsSectionProps {
     config: DynamicControlConfig;
     update: (field: keyof DynamicControlConfig, val: any) => void;
+    onChangeConfig?: (next: DynamicControlConfig) => void;
     addHysteresisRule: () => void;
+    addManagedSunshineRule?: () => void;
     updateHysteresisRule: (ruleIdx: number, field: keyof HysteresisRuleItem, val: any) => void;
     removeHysteresisRule: (ruleIdx: number) => void;
     sensorEntities: Entity[];
+    homeSettings?: HomeSettings | null;
 }
 
 export const AdaptiveThresholdsSection: React.FC<AdaptiveThresholdsSectionProps> = ({
     config,
     update,
+    onChangeConfig,
     addHysteresisRule,
+    addManagedSunshineRule,
     updateHysteresisRule,
     removeHysteresisRule,
     sensorEntities,
+    homeSettings,
 }) => {
+    const [expandedFallbacks, setExpandedFallbacks] = useState<Record<number, boolean>>({});
+    const showForecastSection = !homeSettings || homeSettings.enabled_features.solar_forecast || Boolean(config.forecast_boost_enabled);
     return (
         <GridItem span={12}>
             <Card isFlat style={{ border: '1px solid #38BDF8', backgroundColor: '#1E1E1E' }}>
@@ -139,29 +147,65 @@ export const AdaptiveThresholdsSection: React.FC<AdaptiveThresholdsSectionProps>
                                     </Flex>
                                 </FormGroup>
                             </GridItem>
-                            <GridItem span={12}>
-                                <FormGroup label={`Fallback Sensor ${idx + 1} (Optional — used if primary is unavailable)`} fieldId={`hyst-fb-${idx}`}>
-                                    <SearchableEntitySelect
-                                        value={hr.fallback_entity_id || ''}
-                                        onChange={(val) => updateHysteresisRule(idx, 'fallback_entity_id', val)}
-                                        entities={sensorEntities}
-                                        placeholder="Optional backup sensor (e.g. sensor.inverter_active_power)"
-                                    />
-                                </FormGroup>
-                            </GridItem>
+                            {(hr.fallback_entity_id || expandedFallbacks[idx]) ? (
+                                <GridItem span={12}>
+                                    <FormGroup label={`Fallback Sensor ${idx + 1} (Optional — used if primary is unavailable)`} fieldId={`hyst-fb-${idx}`}>
+                                        <SearchableEntitySelect
+                                            value={hr.fallback_entity_id || ''}
+                                            onChange={(val) => updateHysteresisRule(idx, 'fallback_entity_id', val)}
+                                            entities={sensorEntities}
+                                            placeholder="Optional backup sensor..."
+                                        />
+                                    </FormGroup>
+                                </GridItem>
+                            ) : (
+                                <GridItem span={12}>
+                                    <Button
+                                        variant="link"
+                                        isInline
+                                        style={{ fontSize: '12px', padding: 0 }}
+                                        onClick={() => setExpandedFallbacks(prev => ({ ...prev, [idx]: true }))}
+                                    >
+                                        + Add fallback sensor for Rule {idx + 1}
+                                    </Button>
+                                </GridItem>
+                            )}
                         </Grid>
                     ))}
 
-                    <Button variant="link" icon={<PlusCircleIcon />} isInline onClick={addHysteresisRule} className="pf-v5-u-mb-md">
-                        + Add Activation Sensor Gate (Solar Watts, Indoor Temp, Lux, Humidity)
-                    </Button>
+                    <Flex spaceItems={{ default: 'spaceItemsMd' }} className="pf-v5-u-mb-md" flexWrap={{ default: 'wrap' }}>
+                        <FlexItem>
+                            <Button variant="link" icon={<PlusCircleIcon />} isInline onClick={addHysteresisRule}>
+                                + Add Activation Sensor Gate (Temp, Solar, Lux)
+                            </Button>
+                        </FlexItem>
+                        {homeSettings?.enabled_features.solar_pv && addManagedSunshineRule && (
+                            <FlexItem>
+                                <Button variant="link" isInline onClick={addManagedSunshineRule}>
+                                    ☀️ + Add Home Sunshine Rule
+                                </Button>
+                            </FlexItem>
+                        )}
+                    </Flex>
 
+                    {showForecastSection && (
                     <div style={{ borderTop: '1px solid var(--pf-v5-global--BorderColor--100)', paddingTop: '0.75rem', marginBottom: '1rem' }}>
                         <Checkbox
                             id="dyn-forecast-boost-switch"
                             label="Forecast Pre-Emptive Boost (shift start threshold earlier on predicted hot/sunny days)"
                             isChecked={Boolean(config.forecast_boost_enabled)}
-                            onChange={(_e, checked) => update('forecast_boost_enabled', checked)}
+                            onChange={(_e, checked) => {
+                                if (checked && onChangeConfig && homeSettings?.enabled_features.solar_forecast) {
+                                    onChangeConfig({
+                                        ...config,
+                                        forecast_boost_enabled: true,
+                                        forecast_entity_id: config.forecast_entity_id || homeSettings.solar_forecast.forecast_entity || '',
+                                        forecast_threshold: config.forecast_threshold ?? homeSettings.solar_forecast.default_threshold ?? 22,
+                                    });
+                                } else {
+                                    update('forecast_boost_enabled', checked);
+                                }
+                            }}
                             className="pf-v5-u-mb-sm"
                         />
                         {config.forecast_boost_enabled && (
@@ -213,6 +257,7 @@ export const AdaptiveThresholdsSection: React.FC<AdaptiveThresholdsSectionProps>
                             </Grid>
                         )}
                     </div>
+                    )}
 
                     <Grid hasGutter md={6}>
                         <GridItem span={12} lg={6}>

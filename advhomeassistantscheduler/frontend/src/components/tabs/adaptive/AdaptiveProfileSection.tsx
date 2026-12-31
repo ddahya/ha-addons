@@ -1,12 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
     Card, CardHeader, CardBody, Grid, GridItem, FormGroup, FormSelect,
-    FormSelectOption, NumberInput, TextInput, Checkbox,
-    Flex, FlexItem, Divider, FormHelperText, HelperText, HelperTextItem
+    FormSelectOption, NumberInput, TextInput, Checkbox, Button, Label,
+    Flex, FlexItem, Divider, FormHelperText, HelperText, HelperTextItem,
+    ExpandableSection
 } from '@patternfly/react-core';
 import { CogIcon } from '@patternfly/react-icons';
 import {
-    DynamicControlConfig, DynamicProfileType, Entity
+    DynamicControlConfig, DynamicProfileType, Entity, HomeSettings
 } from '../../../types';
 import SearchableEntitySelect from '../../SearchableEntitySelect';
 import { WindowCompass } from './WindowCompass';
@@ -27,7 +28,10 @@ interface AdaptiveProfileSectionProps {
     inputNumberEntities: Entity[];
     domainServices: { value: string; label: string }[];
     sunEntity?: Entity;
+    homeSettings?: HomeSettings | null;
 }
+
+const normAz = (deg: number) => ((Math.round(deg) % 360) + 360) % 360;
 
 export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
     config,
@@ -39,7 +43,16 @@ export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
     inputNumberEntities,
     domainServices,
     sunEntity,
+    homeSettings,
 }) => {
+    const [showAdvancedMotor, setShowAdvancedMotor] = useState(false);
+    const houseRot = homeSettings?.house?.rotation_degrees ?? 0;
+    const facadePresets = [
+        { label: 'N', az: normAz(houseRot) },
+        { label: 'E', az: normAz(houseRot + 90) },
+        { label: 'S', az: normAz(houseRot + 180) },
+        { label: 'W', az: normAz(houseRot + 270) },
+    ];
     return (
         <GridItem span={12}>
             <Card isFlat style={{ border: '1px solid #38BDF8', backgroundColor: '#1E293B' }}>
@@ -86,6 +99,26 @@ export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
 
                         {profile === 'solar_cover' && (
                             <>
+                                {homeSettings && (
+                                    <GridItem span={12}>
+                                        <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsXs' }} flexWrap={{ default: 'wrap' }}>
+                                            <FlexItem style={{ fontSize: '12px', color: '#94A3B8' }}>
+                                                🏠 Snap to House Facade ({houseRot > 0 ? `+${houseRot}°` : `${houseRot}°`}):
+                                            </FlexItem>
+                                            {facadePresets.map(fp => (
+                                                <FlexItem key={fp.label}>
+                                                    <Button
+                                                        variant={Number(config.window_azimuth) === fp.az ? 'primary' : 'secondary'}
+                                                        size="sm"
+                                                        onClick={() => update('window_azimuth', fp.az)}
+                                                    >
+                                                        {fp.label} ({fp.az}°)
+                                                    </Button>
+                                                </FlexItem>
+                                            ))}
+                                        </Flex>
+                                    </GridItem>
+                                )}
                                 <GridItem span={12} lg={7}>
                                     <Grid hasGutter>
                                         <GridItem span={6}>
@@ -249,43 +282,76 @@ export const AdaptiveProfileSection: React.FC<AdaptiveProfileSectionProps> = ({
                                     </FormGroup>
                                 </GridItem>
 
-                                <GridItem span={12} lg={4}>
-                                    <FormGroup label="Recalibration Interval (Min, 0 = Off)" fieldId="dyn-calib-min">
-                                        <NumberInput
-                                            id="dyn-calib-min"
-                                            value={fmtNum(config.calibration_interval_min ?? 0)}
-                                            min={0}
-                                            max={720}
-                                            onMinus={() => update('calibration_interval_min', Math.max(0, Number(config.calibration_interval_min || 0) - 30))}
-                                            onPlus={() => update('calibration_interval_min', Math.min(720, Number(config.calibration_interval_min || 0) + 30))}
-                                            onChange={(e) => update('calibration_interval_min', Math.max(0, Number(e.currentTarget.value) || 0))}
-                                            widthChars={4}
-                                        />
-                                    </FormGroup>
-                                </GridItem>
-                                <GridItem span={12} lg={3}>
-                                    <FormGroup label="Calibration Max Wait (Sec)" fieldId="dyn-calib-timeout">
-                                        <NumberInput
-                                            id="dyn-calib-timeout"
-                                            value={fmtNum(config.calibration_timeout_sec ?? 15)}
-                                            min={5}
-                                            max={90}
-                                            onMinus={() => update('calibration_timeout_sec', Math.max(5, Number(config.calibration_timeout_sec || 15) - 5))}
-                                            onPlus={() => update('calibration_timeout_sec', Math.min(90, Number(config.calibration_timeout_sec || 15) + 5))}
-                                            onChange={(e) => update('calibration_timeout_sec', Number(e.currentTarget.value) || 15)}
-                                            widthChars={4}
-                                        />
-                                    </FormGroup>
-                                </GridItem>
-                                <GridItem span={12} lg={5}>
-                                    <FormGroup label="Optional Position Helper (input_number)" fieldId="dyn-vpos-helper">
-                                        <SearchableEntitySelect
-                                            value={config.virtual_position_helper || ''}
-                                            onChange={(val) => update('virtual_position_helper', val)}
-                                            entities={inputNumberEntities}
-                                            placeholder="Optional (tracked internally by default)"
-                                        />
-                                    </FormGroup>
+                                <GridItem span={12}>
+                                    <ExpandableSection
+                                        isExpanded={showAdvancedMotor}
+                                        onToggle={(_e, expanded) => setShowAdvancedMotor(expanded)}
+                                        toggleContent={
+                                            <Flex alignItems={{ default: 'alignItemsCenter' }} spaceItems={{ default: 'spaceItemsSm' }}>
+                                                <FlexItem style={{ fontSize: '13px', fontWeight: 600 }}>Advanced Motor &amp; Calibration</FlexItem>
+                                                <FlexItem>
+                                                    <Label isCompact color="grey">
+                                                        Evening hold {config.evening_hold_elevation ?? homeSettings?.house?.default_evening_hold_elevation ?? 15}° · Calib {Number(config.calibration_interval_min || 0) > 0 ? `${config.calibration_interval_min}m` : 'off'}{config.virtual_position_helper ? ' · Helper set' : ''}
+                                                    </Label>
+                                                </FlexItem>
+                                            </Flex>
+                                        }
+                                    >
+                                        <Grid hasGutter className="pf-v5-u-mt-sm">
+                                            <GridItem span={6} lg={3}>
+                                                <FormGroup label="Evening Hold Elev (°)" fieldId="dyn-eve-hold">
+                                                    <NumberInput
+                                                        id="dyn-eve-hold"
+                                                        value={fmtNum(config.evening_hold_elevation ?? homeSettings?.house?.default_evening_hold_elevation ?? 15)}
+                                                        min={0}
+                                                        max={45}
+                                                        onMinus={() => update('evening_hold_elevation', Math.max(0, Number(config.evening_hold_elevation ?? 15) - 1))}
+                                                        onPlus={() => update('evening_hold_elevation', Math.min(45, Number(config.evening_hold_elevation ?? 15) + 1))}
+                                                        onChange={(e) => update('evening_hold_elevation', Math.max(0, Number(e.currentTarget.value) || 0))}
+                                                        widthChars={3}
+                                                    />
+                                                </FormGroup>
+                                            </GridItem>
+                                            <GridItem span={6} lg={3}>
+                                                <FormGroup label="Recalibration (Min, 0=Off)" fieldId="dyn-calib-min">
+                                                    <NumberInput
+                                                        id="dyn-calib-min"
+                                                        value={fmtNum(config.calibration_interval_min ?? 0)}
+                                                        min={0}
+                                                        max={720}
+                                                        onMinus={() => update('calibration_interval_min', Math.max(0, Number(config.calibration_interval_min || 0) - 30))}
+                                                        onPlus={() => update('calibration_interval_min', Math.min(720, Number(config.calibration_interval_min || 0) + 30))}
+                                                        onChange={(e) => update('calibration_interval_min', Math.max(0, Number(e.currentTarget.value) || 0))}
+                                                        widthChars={4}
+                                                    />
+                                                </FormGroup>
+                                            </GridItem>
+                                            <GridItem span={6} lg={2}>
+                                                <FormGroup label="Calib Wait (Sec)" fieldId="dyn-calib-timeout">
+                                                    <NumberInput
+                                                        id="dyn-calib-timeout"
+                                                        value={fmtNum(config.calibration_timeout_sec ?? 15)}
+                                                        min={5}
+                                                        max={90}
+                                                        onMinus={() => update('calibration_timeout_sec', Math.max(5, Number(config.calibration_timeout_sec || 15) - 5))}
+                                                        onPlus={() => update('calibration_timeout_sec', Math.min(90, Number(config.calibration_timeout_sec || 15) + 5))}
+                                                        onChange={(e) => update('calibration_timeout_sec', Number(e.currentTarget.value) || 15)}
+                                                        widthChars={3}
+                                                    />
+                                                </FormGroup>
+                                            </GridItem>
+                                            <GridItem span={12} lg={4}>
+                                                <FormGroup label="Position Helper (Optional)" fieldId="dyn-vpos-helper">
+                                                    <SearchableEntitySelect
+                                                        value={config.virtual_position_helper || ''}
+                                                        onChange={(val) => update('virtual_position_helper', val)}
+                                                        entities={inputNumberEntities}
+                                                        placeholder="Tracked internally by default"
+                                                    />
+                                                </FormGroup>
+                                            </GridItem>
+                                        </Grid>
+                                    </ExpandableSection>
                                 </GridItem>
                             </>
                         )}

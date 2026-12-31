@@ -72,8 +72,24 @@ export const DynamicControlPanel: React.FC<DynamicControlPanelProps> = ({
             id: `hyst_${Date.now()}`,
             entity_id: '',
             direction: 'above',
-            start_threshold: 2500,
-            stop_threshold: 1200,
+            start_threshold: 25,
+            stop_threshold: 21.5,
+        };
+        update('hysteresis_rules', [...list, newRule]);
+    };
+
+    const addManagedSunshineRule = () => {
+        const list = config.hysteresis_rules || [];
+        const pv = homeSettings?.solar_pv;
+        const eid = pv?.sensor_mode === 'existing' && pv.existing_utilization_entity
+            ? pv.existing_utilization_entity
+            : 'sensor.adv_scheduler_pv_utilization';
+        const newRule: HysteresisRuleItem = {
+            id: `hyst_sun_${Date.now()}`,
+            entity_id: eid,
+            direction: 'above',
+            start_threshold: pv?.sunny_start_pct ?? 65,
+            stop_threshold: pv?.sunny_stop_pct ?? 40,
         };
         update('hysteresis_rules', [...list, newRule]);
     };
@@ -100,14 +116,18 @@ export const DynamicControlPanel: React.FC<DynamicControlPanelProps> = ({
                 inputNumberEntities={inputNumberEntities}
                 domainServices={domainServices}
                 sunEntity={allEntities.find(e => e.entity_id === 'sun.sun')}
+                homeSettings={homeSettings}
             />
             <AdaptiveThresholdsSection
                 config={config}
                 update={update}
+                onChangeConfig={onChange}
                 addHysteresisRule={addHysteresisRule}
+                addManagedSunshineRule={addManagedSunshineRule}
                 updateHysteresisRule={updateHysteresisRule}
                 removeHysteresisRule={removeHysteresisRule}
                 sensorEntities={sensorEntities}
+                homeSettings={homeSettings}
             />
             <AdaptiveOverridesSection
                 config={config}
